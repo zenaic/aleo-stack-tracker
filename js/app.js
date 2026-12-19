@@ -7,7 +7,17 @@
     market: ASTStore.market(),
     history: { price: [], value: [], source: "" },
     editingId: null,
-    timer: null
+    timer: null,
+    tick: null,
+    shownStack: null,
+    shownUsd: null,
+    visitBase: null,
+    spark: [],
+    toastTimer: null,
+    news: ASTNews.cached(),
+    newsFilter: "all",
+    radarAngle: 0,
+    radarFrame: null
   };
 
   function money(n, digits) {
@@ -45,6 +55,166 @@
     return { settings: s, rate, zk, aleo: rate > 0 ? zk * rate : 0 };
   }
 
+  function reducedMotion() {
+    return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }
+
+  function buzz() {
+    if (navigator.vibrate) navigator.vibrate(12);
+  }
+
+  function showToast(text) {
+    const toast = $("toast");
+    if (!toast || !text) return;
+    toast.textContent = text;
+    toast.classList.add("show");
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => toast.classList.remove("show"), 2800);
+  }
+
+  function readJson(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (err) {
+      return fallback;
+    }
+  }
+
+  function writeJson(key, value) {
+    localStorage.setItem(key, JSON.stringify(value));
+  }
+
+  function animateNumber(from, to, duration, paint) {
+    if (!Number.isFinite(to) || reducedMotion() || !Number.isFinite(from)) {
+      paint(to);
+      return;
+    }
+    const start = performance.now();
+    const delta = to - from;
+    function frame(now) {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      paint(from + delta * eased);
+      if (t < 1) requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  function paintHero(stack, value) {
+    if (!(stack > 0)) {
+      $("stackAleo").textContent = "— ALEO";
+      $("stackUsd").textContent = "—";
+      state.shownStack = null;
+      state.shownUsd = null;
+      return;
+    }
+    animateNumber(state.shownStack, stack, 700, (n) => {
+      $("stackAleo").textContent = aleo(n) + " ALEO";
+    });
+    if (Number.isFinite(value)) {
+      animateNumber(state.shownUsd, value, 700, (n) => {
+        $("stackUsd").textContent = money(n);
+      });
+      state.shownUsd = value;
+    } else {
+      $("stackUsd").textContent = "—";
+    }
+    state.shownStack = stack;
+  }
+
+  function nextGoal(stack) {
+    return ASTCalc.GOALS.find((goal) => stack < goal) || null;
+  }
+
+  function renderHeroExtras(stack, value, price, market) {
+    const visit = state.visitBase;
+    if (visit && stack > 0 && Number.isFinite(visit.stack)) {
+      const dAleo = stack - visit.stack;
+      const dUsd = Number.isFinite(value) && Number.isFinite(visit.value) ? value - visit.value : NaN;
+      const chip = $("visitChip");
+      chip.textContent =
+        "Since last visit " +
+        (dAleo >= 0 ? "+" : "") +
+        aleo(dAleo) +
+        " ALEO" +
+        (Number.isFinite(dUsd) ? " · " + (dUsd >= 0 ? "+" : "") + money(dUsd) : "");
+      chip.className = "chip " + (dAleo > 0 || dUsd > 0 ? "good" : dAleo < 0 || dUsd < 0 ? "bad" : "");
+    } else {
+      $("visitChip").textContent = "Since last visit —";
+      $("visitChip").className = "chip";
+    }
+
+    if (stack > 0 && price > 0 && Number.isFinite(market.change24h)) {
+      const open = price / (1 + market.change24h / 100);
+      const move = stack * (price - open);
+      $("todayChip").textContent = "Today " + (move >= 0 ? "+" : "") + money(move);
+      $("todayChip").className = "chip " + (move >= 0 ? "good" : "bad");
+    } else {
+      $("todayChip").textContent = "Today —";
+      $("todayChip").className = "chip";
+    }
+
+    updateEarnChip(stack, market.apr || 0);
+
+    const goal = nextGoal(stack);
+    if (goal && stack > 0) {
+      const pct = Math.min(100, (stack / goal) * 100);
+      $("nextGoalLabel").textContent = "Next goal · " + compact(goal) + " ALEO";
+      $("nextGoalMeta").textContent = aleo(goal - stack) + " ALEO to go";
+      requestAnimationFrame(() => {
+        $("nextGoalBar").style.width = pct + "%";
+      });
+    } else if (stack > 0) {
+      $("nextGoalLabel").textContent = "All goals reached";
+      $("nextGoalMeta").textContent = "1,000,000 ALEO";
+      $("nextGoalBar").style.width = "100%";
+    } else {
+      $("nextGoalLabel").textContent = "Next goal";
+      $("nextGoalMeta").textContent = "—";
+      $("nextGoalBar").style.width = "0%";
+    }
+
+    if (state.spark.length > 1) {
+      ASTCharts.drawSpark($("sparkChart"), state.spark);
+    }
+    celebrateGoals(stack);
+  }
+
+  function updateEarnChip(stack, apr) {
+    if (!(stack > 0) || !(apr > 0)) {
+      $("earnChip").textContent = "Earned today —";
+      return;
+    }
+    const start = new Date(ASTTime.zonedLocalToUtc(ASTTime.toDateInput(new Date()), "00:00"));
+    const elapsed = Math.max(0, (Date.now() - start.getTime()) / 1000);
+    const earned = ASTCalc.dailyRewardAleo(stack, apr) * (elapsed / 86400);
+    $("earnChip").textContent = "Earned today ~" + aleo(earned, 2) + " ALEO";
+  }
+
+  function rememberVisit(stack, value) {
+    if (!(stack > 0)) return;
+    writeJson("ast.seen", {
+      at: new Date().toISOString(),
+      stack,
+      value: Number.isFinite(value) ? value : null
+    });
+  }
+
+  function celebrateGoals(stack) {
+    if (!(stack > 0)) return;
+    const seen = readJson("ast.celebrated", []);
+    const reached = ASTCalc.GOALS.filter((goal) => stack >= goal && seen.indexOf(goal) === -1);
+    if (!reached.length) return;
+    const previous = state.visitBase && Number.isFinite(state.visitBase.stack) ? state.visitBase.stack : stack;
+    const fresh = reached.filter((goal) => previous < goal);
+    writeJson("ast.celebrated", seen.concat(reached));
+    if (fresh.length) {
+      buzz();
+      showToast("Goal reached · " + compact(fresh[fresh.length - 1]) + " ALEO");
+    }
+  }
+
   function setScreen(name) {
     state.screen = name;
     document.querySelectorAll(".screen").forEach((el) => el.classList.remove("active"));
@@ -53,6 +223,170 @@
       btn.classList.toggle("active", btn.dataset.screen === name);
     });
     if (name === "charts") renderCharts();
+    if (name === "radar") {
+      renderRadar();
+      startRadar();
+      const items = (state.news && state.news.items) || [];
+      ASTNews.markSeen(items.map((item) => ASTNews.itemId(item)));
+      renderNewsBadge();
+    } else {
+      stopRadar();
+    }
+  }
+
+  function newsItems() {
+    const items = (state.news && state.news.items) || [];
+    if (state.newsFilter === "all") return items;
+    return items.filter((item) => item.kind === state.newsFilter);
+  }
+
+  function renderNewsBadge() {
+    const items = (state.news && state.news.items) || [];
+    const count = ASTNews.unseenCount(items);
+    const badge = $("radarNavBadge");
+    badge.textContent = String(count);
+    badge.classList.toggle("show", count > 0 && state.screen !== "radar");
+    $("radarBadge").textContent = count ? count + " new" : items.length ? items.length + " stories" : "Quiet";
+    $("radarBadge").className = "chip" + (count ? " good" : "");
+    $("radarLead").textContent = items.length
+      ? items[0].title
+      : "No Aleo headlines cached yet.";
+  }
+
+  function renderRadar() {
+    const items = newsItems();
+    const status = state.news && state.news.at
+      ? (state.news.stale ? "Showing last scan from " : "Last scan ") + ASTTime.formatDateTime(state.news.at)
+      : "Scanning public Aleo headlines…";
+    $("radarStatus").textContent = status;
+    if (!items.length) {
+      $("newsList").innerHTML = '<div class="empty">No headlines in this filter yet.</div>';
+      return;
+    }
+    const seen = {};
+    ASTNews.seenIds().forEach((id) => {
+      seen[id] = true;
+    });
+    $("newsList").innerHTML = items.map((item, index) => {
+      const fresh = !seen[ASTNews.itemId(item)];
+      return (
+        '<button class="news-item" type="button" data-news="' +
+        escapeHtml(item.url) +
+        '" style="animation-delay:' +
+        Math.min(index, 8) * 0.04 +
+        's"><strong>' +
+        escapeHtml(item.title) +
+        '</strong><div class="tiny"><span>' +
+        escapeHtml(item.source) +
+        "</span><span>" +
+        (item.at ? ASTTime.formatDateTime(item.at) : "Date unknown") +
+        "</span>" +
+        (fresh ? '<span class="news-new">New</span>' : "") +
+        "</div></button>"
+      );
+    }).join("");
+  }
+
+  function hashAngle(text) {
+    let hash = 0;
+    String(text).split("").forEach((ch) => {
+      hash = (hash * 31 + ch.charCodeAt(0)) % 360;
+    });
+    return (hash * Math.PI) / 180;
+  }
+
+  function drawRadar() {
+    const canvas = $("radarCanvas");
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = canvas.clientWidth || 320;
+    const cssH = canvas.clientHeight || 240;
+    canvas.width = Math.floor(cssW * dpr);
+    canvas.height = Math.floor(cssH * dpr);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cssW, cssH);
+    const cx = cssW / 2;
+    const cy = cssH / 2;
+    const radius = Math.min(cx, cy) - 12;
+    ctx.strokeStyle = "rgba(62, 224, 197, 0.28)";
+    ctx.lineWidth = 1;
+    for (let i = 1; i <= 3; i += 1) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, (radius * i) / 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(cx - radius, cy);
+    ctx.lineTo(cx + radius, cy);
+    ctx.moveTo(cx, cy - radius);
+    ctx.lineTo(cx, cy + radius);
+    ctx.stroke();
+
+    const sweep = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
+    sweep.addColorStop(0, "rgba(62, 224, 197, 0.02)");
+    sweep.addColorStop(1, "rgba(62, 224, 197, 0.2)");
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, radius, state.radarAngle - 0.55, state.radarAngle);
+    ctx.closePath();
+    ctx.fillStyle = sweep;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(state.radarAngle) * radius, cy + Math.sin(state.radarAngle) * radius);
+    ctx.strokeStyle = "#3ee0c5";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    newsItems().slice(0, 12).forEach((item, index) => {
+      const angle = hashAngle(item.id || item.title);
+      const ageDays = item.at ? Math.max(0, (Date.now() - new Date(item.at).getTime()) / 86400000) : 20;
+      const dist = radius * Math.min(0.88, 0.28 + Math.min(ageDays, 40) / 55);
+      const x = cx + Math.cos(angle) * dist;
+      const y = cy + Math.sin(angle) * dist;
+      const pulse = 3.2 + Math.sin(state.radarAngle * 3 + index) * 1.1;
+      ctx.beginPath();
+      ctx.fillStyle = item.kind === "official" ? "#3ee0c5" : "#7dd3fc";
+      ctx.arc(x, y, pulse, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  }
+
+  function startRadar() {
+    stopRadar();
+    const step = (now) => {
+      if (state.screen !== "radar") return;
+      if (!reducedMotion()) state.radarAngle = (now / 1400) % (Math.PI * 2);
+      drawRadar();
+      state.radarFrame = requestAnimationFrame(step);
+    };
+    state.radarFrame = requestAnimationFrame(step);
+  }
+
+  function stopRadar() {
+    if (state.radarFrame) cancelAnimationFrame(state.radarFrame);
+    state.radarFrame = null;
+  }
+
+  async function loadNews(manual) {
+    const cached = ASTNews.cached();
+    if (cached) {
+      state.news = cached;
+      renderNewsBadge();
+      if (state.screen === "radar") renderRadar();
+    }
+    try {
+      state.news = await ASTNews.scan();
+      renderNewsBadge();
+      if (state.screen === "radar") renderRadar();
+      if (manual) showToast(state.news.items.length + " Aleo stories on the radar");
+    } catch (err) {
+      if (!state.news) {
+        $("radarLead").textContent = "News radar could not scan right now.";
+        $("radarStatus").textContent = "News scan failed. Cached headlines will appear after a successful scan.";
+      }
+    }
   }
 
   function renderHome() {
@@ -66,8 +400,8 @@
     const pnlPct = basis.totalCost > 0 && Number.isFinite(pnl) ? (pnl / basis.totalCost) * 100 : NaN;
 
     $("setupBanner").hidden = zk > 0;
-    $("stackAleo").textContent = stack > 0 ? aleo(stack) + " ALEO" : "— ALEO";
-    $("stackUsd").textContent = stack > 0 && Number.isFinite(value) ? money(value) : "—";
+    paintHero(stack, value);
+    renderHeroExtras(stack, value, price, market);
     $("zkBal").textContent = zk > 0 ? aleo(zk, 6) : "—";
     $("exRate").textContent = rate > 0 ? rate.toFixed(6) + " ALEO" : "—";
     $("stackHint").textContent =
@@ -346,17 +680,24 @@
           ? "Est. " + ASTTime.formatDate(eta.date)
           : "Need price and APR";
       return (
-        '<div class="goal"><div class="meta"><span>' +
+        '<div class="goal' +
+        (eta.reached ? " reached" : "") +
+        '"><div class="meta"><span>' +
         compact(goal) +
         " ALEO</span><span>" +
         pct.toFixed(1) +
         "% · " +
         etaText +
-        '</span></div><div class="bar"><i style="width:' +
+        '</span></div><div class="bar"><i data-pct="' +
         pct +
-        '%"></i></div></div>'
+        '"></i></div></div>'
       );
     }).join("");
+    requestAnimationFrame(() => {
+      $("goalList").querySelectorAll("[data-pct]").forEach((bar) => {
+        bar.style.width = bar.dataset.pct + "%";
+      });
+    });
 
     const editingScenarios = document.activeElement && $("scenarioEditors").contains(document.activeElement);
     if (!editingScenarios) renderScenarios();
@@ -508,7 +849,9 @@
     renderHome();
     renderGoals();
     renderLog();
+    renderNewsBadge();
     if (state.screen === "charts") renderCharts();
+    if (state.screen === "radar") renderRadar();
   }
 
   async function loadHistory(range) {
@@ -680,8 +1023,19 @@
     }
   }
 
+  async function loadSpark() {
+    try {
+      const hist = await ASTApi.priceHistory("1w");
+      state.spark = (hist.points || []).map((p) => ({ t: p.t, y: p.price }));
+      if (state.screen === "home") renderHome();
+    } catch (err) {
+      state.spark = [];
+    }
+  }
+
   async function refresh(manual) {
     $("statusPill").textContent = "Updating";
+    $("refreshBtn").classList.add("spin");
     const settings = ASTStore.settings();
     try {
       const market = await ASTApi.refreshMarket({
@@ -699,8 +1053,11 @@
       if (cached) state.market = { ...cached, offline: true };
     }
     renderAll();
+    $("refreshBtn").classList.remove("spin");
+    if (manual) showToast(state.market && state.market.price ? "Stack refreshed" : "Could not refresh live data");
     if (manual && state.screen === "charts") renderCharts();
     if (settings.wallet) await syncWalletHistory(false);
+    loadSpark();
   }
 
   function openDeposit(deposit) {
@@ -888,7 +1245,36 @@
 
   function bind() {
     document.querySelectorAll(".nav button").forEach((btn) => {
-      btn.addEventListener("click", () => setScreen(btn.dataset.screen));
+      btn.addEventListener("click", () => {
+        buzz();
+        setScreen(btn.dataset.screen);
+      });
+    });
+    $("refreshBtn").addEventListener("click", () => {
+      buzz();
+      refresh(true);
+      loadNews(true);
+    });
+    $("openRadarBtn").addEventListener("click", () => {
+      buzz();
+      setScreen("radar");
+    });
+    $("radarTeaser").addEventListener("click", (e) => {
+      if (e.target.closest("#openRadarBtn")) return;
+      setScreen("radar");
+    });
+    $("newsFilter").addEventListener("click", (e) => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      state.newsFilter = btn.dataset.filter;
+      $("newsFilter").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+      renderRadar();
+    });
+    $("newsList").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-news]");
+      if (!btn) return;
+      const url = btn.dataset.news;
+      if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener");
     });
     $("priceRange").addEventListener("click", (e) => {
       const btn = e.target.closest("button");
@@ -1002,6 +1388,8 @@
     });
     window.addEventListener("resize", () => {
       if (state.screen === "charts") renderCharts();
+      if (state.screen === "home" && state.spark.length > 1) ASTCharts.drawSpark($("sparkChart"), state.spark);
+      if (state.screen === "radar") drawRadar();
     });
     window.addEventListener("online", () => refresh(false));
     window.addEventListener("offline", () => renderHome());
@@ -1010,10 +1398,25 @@
   async function init() {
     fillSettings();
     bind();
+    state.visitBase = readJson("ast.seen", null);
     await restoreLocalHistory();
     if (state.market) renderAll();
+    loadNews(false);
     await refresh(false);
     state.timer = setInterval(() => refresh(false), 60000);
+    state.tick = setInterval(() => {
+      const { aleo: stack } = currentStack();
+      updateEarnChip(stack, (state.market && state.market.apr) || 0);
+    }, 1000);
+    function saveVisit() {
+      const { aleo: stack } = currentStack();
+      const price = state.market && state.market.price ? state.market.price : 0;
+      rememberVisit(stack, price > 0 ? stack * price : NaN);
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") saveVisit();
+    });
+    window.addEventListener("pagehide", saveVisit);
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("./sw.js").then(function (reg) {
         reg.update().catch(function () {});
