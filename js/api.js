@@ -97,8 +97,7 @@
     };
   }
 
-  async function betaOverview() {
-    const { data, stale } = await getJson("https://betastaking.com/zk/api/overview", "beta-zk");
+  function poolFromOverview(data, stale) {
     const d = data && data.data ? data.data : data;
     const increment = Number(d.last_reward_increment);
     const staked = Number(d.last_staked_amount);
@@ -111,8 +110,75 @@
       apr,
       rate,
       stakers: Number(d.stakers_amount) || 0,
-      tvl: totalAleo
+      tvl: totalAleo,
+      lastStaked: staked / 1e6
     };
+  }
+
+  async function betaOverview() {
+    const { data, stale } = await getJson("https://betastaking.com/zk/api/overview", "beta-zk");
+    const pool = poolFromOverview(data, stale);
+    if (!(pool.apr >= 0) || !(pool.rate >= 0)) throw new Error("ZKWorkPool overview missing");
+    return pool;
+  }
+
+  async function mainOverview() {
+    const { data, stale } = await getJson("https://betastaking.com/api/overview", "beta-main");
+    const pool = poolFromOverview(data, stale);
+    if (!(pool.apr > 0)) throw new Error("MainPool overview missing");
+    return pool;
+  }
+
+  async function coinbaseStats() {
+    const { data, stale } = await getJson("https://api.exchange.coinbase.com/products/ALEO-USD/stats", "coinbase-stats");
+    const open = Number(data && data.open);
+    const last = Number(data && data.last);
+    const high = Number(data && data.high);
+    const low = Number(data && data.low);
+    if (!(open > 0) || !(last > 0)) throw new Error("Coinbase stats missing");
+    return {
+      stale,
+      open,
+      last,
+      high: high > 0 ? high : null,
+      low: low > 0 ? low : null,
+      change24h: ((last - open) / open) * 100
+    };
+  }
+
+  function parseUnstaking(raw) {
+    const text = String(raw == null ? "" : raw).replace(/"/g, "");
+    if (!text || text === "null") return { aleo: 0, height: 0 };
+    const micro = text.match(/microcredits:\s*([0-9]+)u64/);
+    const height = text.match(/height:\s*([0-9]+)u32/);
+    return {
+      aleo: micro ? Number(micro[1]) / 1e6 : 0,
+      height: height ? Number(height[1]) : 0
+    };
+  }
+
+  async function publicBalance(address) {
+    const url =
+      "https://api.explorer.provable.com/v1/mainnet/program/credits.aleo/mapping/account/" +
+      encodeURIComponent(address);
+    const { data, stale } = await getText(url, "public-bal-" + address);
+    if (data == null || data === "null" || data === "") return { balance: 0, stale };
+    return { balance: parseMicro(data), stale };
+  }
+
+  async function unstakingState(address) {
+    const url =
+      "https://api.explorer.provable.com/v1/mainnet/program/zkwork_staking.aleo/mapping/unstakings/" +
+      encodeURIComponent(address);
+    const { data, stale } = await getText(url, "unstaking-" + address);
+    return { ...parseUnstaking(data), stale };
+  }
+
+  async function latestHeight() {
+    const { data, stale } = await getText("https://api.explorer.provable.com/v1/mainnet/latest/height", "height");
+    const height = Number(String(data).trim());
+    if (!(height > 0)) throw new Error("Height missing");
+    return { height, stale };
   }
 
   async function onchainRate() {
@@ -129,7 +195,7 @@
     const url =
       "https://api.explorer.provable.com/v1/mainnet/program/zkwork_staking.aleo/mapping/account/" +
       encodeURIComponent(address);
-    const { data, stale } = await getText(url, "zk-bal");
+    const { data, stale } = await getText(url, "zk-bal-" + address);
     if (data == null || data === "null" || data === "") return { balance: 0, stale };
     return { balance: parseMicro(data), stale };
   }
@@ -382,9 +448,24 @@
       marketCap: null,
       circulating: null,
       change30d: null,
+      change24h: null,
+      dayHigh: null,
+      dayLow: null,
       apr: null,
+      apy: null,
       rate: null,
       zkBalance: null,
+      walletAleo: null,
+      unstakingAleo: null,
+      unstakeHeight: null,
+      blockHeight: null,
+      unstakeReady: false,
+      stakers: null,
+      tvl: null,
+      mainApr: null,
+      mainApy: null,
+      mainStakers: null,
+      mainTvl: null,
       usdcx: null
     };
 
@@ -394,7 +475,9 @@
       geckoMarkets(),
       betaOverview(),
       onchainRate(),
-      usdcxOnAleo()
+      usdcxOnAleo(),
+      coinbaseStats(),
+      mainOverview()
     ]);
 
     if (tasks[0].status === "fulfilled") result.coinbase = tasks[0].value;
@@ -408,7 +491,10 @@
     } else result.errors.push("CoinGecko");
     if (tasks[3].status === "fulfilled") {
       result.apr = tasks[3].value.apr;
+      result.apy = apyFromApr(tasks[3].value.apr);
       result.rate = tasks[3].value.rate;
+      result.stakers = tasks[3].value.stakers;
+      result.tvl = tasks[3].value.tvl;
     } else result.errors.push("BetaStaking");
     if (tasks[4].status === "fulfilled" && tasks[4].value.rate > 0) {
       result.rate = tasks[4].value.rate;
@@ -424,13 +510,65 @@
 
     if (tasks[5].status === "fulfilled") result.usdcx = tasks[5].value.amount;
     else result.errors.push("DefiLlama");
+    if (tasks[6].status === "fulfilled") {
+      result.change24h = tasks[6].value.change24h;
+      result.dayHigh = tasks[6].value.high;
+      result.dayLow = tasks[6].value.low;
+    } else result.errors.push("24h price");
+    if (tasks[7].status === "fulfilled") {
+      result.mainApr = tasks[7].value.apr;
+      result.mainApy = apyFromApr(tasks[7].value.apr);
+      result.mainStakers = tasks[7].value.stakers;
+      result.mainTvl = tasks[7].value.tvl;
+    } else result.errors.push("MainPool");
 
-    if (wallet && autoFetch && /^aleo1[0-9a-z]{58}$/.test(wallet)) {
-      try {
-        const bal = await zkBalance(wallet);
-        result.zkBalance = bal.balance;
-      } catch (err) {
-        result.errors.push("Balance");
+    if (wallet && /^aleo1[0-9a-z]{58}$/.test(wallet)) {
+      const holdingTasks = await Promise.allSettled([
+        autoFetch ? zkBalance(wallet) : Promise.resolve(null),
+        publicBalance(wallet),
+        unstakingState(wallet),
+        latestHeight()
+      ]);
+      if (autoFetch) {
+        if (holdingTasks[0].status === "fulfilled" && holdingTasks[0].value) {
+          result.zkBalance = holdingTasks[0].value.balance;
+        } else result.errors.push("Balance");
+      }
+      if (holdingTasks[1].status === "fulfilled") result.walletAleo = holdingTasks[1].value.balance;
+      else result.errors.push("Wallet balance");
+      if (holdingTasks[2].status === "fulfilled") {
+        result.unstakingAleo = holdingTasks[2].value.aleo;
+        result.unstakeHeight = holdingTasks[2].value.height;
+      } else result.errors.push("Unstaking");
+      if (holdingTasks[3].status === "fulfilled") result.blockHeight = holdingTasks[3].value.height;
+      else result.errors.push("Block height");
+      if (result.unstakingAleo > 0 && result.unstakeHeight && result.blockHeight) {
+        result.unstakeReady = result.blockHeight >= result.unstakeHeight;
+      }
+    }
+
+    const prev = global.ASTStore.market();
+    if (prev) {
+      [
+        "change24h",
+        "dayHigh",
+        "dayLow",
+        "mainApr",
+        "mainApy",
+        "mainStakers",
+        "mainTvl",
+        "walletAleo",
+        "unstakingAleo",
+        "unstakeHeight",
+        "blockHeight",
+        "stakers",
+        "tvl",
+        "apy"
+      ].forEach((key) => {
+        if (result[key] == null && prev[key] != null) result[key] = prev[key];
+      });
+      if (result.unstakingAleo > 0 && result.unstakeHeight && result.blockHeight) {
+        result.unstakeReady = result.blockHeight >= result.unstakeHeight;
       }
     }
 
@@ -445,12 +583,18 @@
     return result;
   }
 
+  function apyFromApr(apr) {
+    if (!Number.isFinite(apr) || apr < 0) return null;
+    return (Math.pow(1 + apr / 100 / 365, 365) - 1) * 100;
+  }
+
   global.ASTApi = {
     refreshMarket,
     priceHistory,
     zkBalance,
     poolHistory,
     dailyPrices,
-    rangeMs
+    rangeMs,
+    apyFromApr
   };
 })(window);

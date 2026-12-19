@@ -203,6 +203,16 @@ input, select, textarea {
 }
 .check input { width: auto; }
 
+.attention-item {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.88rem;
+}
+.attention-item:last-child { border-bottom: 0; }
+.attention-item.warn { color: var(--warn); }
+.attention-item.bad { color: var(--bad); }
+.attention-item.good { color: var(--good); }
+
 .deposit {
   border: 1px solid var(--line);
   border-radius: 12px;

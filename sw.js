@@ -1,4 +1,4 @@
-const CACHE = "aleo-stack-v8";
+const CACHE = "aleo-stack-v9";
 const SHELL = [
   "./",
   "./index.html",

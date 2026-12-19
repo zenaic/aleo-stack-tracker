@@ -4,7 +4,8 @@
     deposits: "ast.deposits",
     scenarios: "ast.scenarios",
     market: "ast.market",
-    sync: "ast.sync"
+    sync: "ast.sync",
+    baseline: "ast.baseline"
   };
 
   const DEFAULT_SCENARIOS = {
@@ -84,6 +85,41 @@
     write(KEYS.sync, next);
   }
 
+  function baseline() {
+    return read(KEYS.baseline, null);
+  }
+
+  function saveBaseline(next) {
+    if (!next) localStorage.removeItem(KEYS.baseline);
+    else write(KEYS.baseline, next);
+  }
+
+  function exportBackup() {
+    return {
+      app: "aleo-stack-tracker",
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      settings: settings(),
+      deposits: deposits(),
+      scenarios: scenarios(),
+      baseline: baseline(),
+      sync: syncState()
+    };
+  }
+
+  function importBackup(raw) {
+    const data = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (!data || data.app !== "aleo-stack-tracker" || !Array.isArray(data.deposits)) {
+      throw new Error("Not an Aleo Stack Tracker backup");
+    }
+    if (data.settings) saveSettings(data.settings);
+    saveDeposits(data.deposits);
+    if (data.scenarios) saveScenarios(data.scenarios);
+    saveBaseline(data.baseline || null);
+    if (data.sync) saveSync(data.sync);
+    return data;
+  }
+
   function uid() {
     return "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   }
@@ -100,6 +136,10 @@
     saveMarket,
     syncState,
     saveSync,
+    baseline,
+    saveBaseline,
+    exportBackup,
+    importBackup,
     uid
   };
 })(window);

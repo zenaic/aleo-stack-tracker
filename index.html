@@ -20,7 +20,7 @@
       <div class="brand">
         <h1>Aleo Stack Tracker</h1>
         <p id="updatedLine">Waiting for live data…</p>
-        <p class="hint" id="appVersion">Version 8</p>
+        <p class="hint" id="appVersion">Version 9</p>
       </div>
       <div class="pill" id="statusPill">Idle</div>
     </header>
@@ -29,6 +29,11 @@
     <div class="banner" id="setupBanner">Add your zkALEO balance in Settings to start tracking. Wallet address stays on this device.</div>
 
     <section class="screen active" id="screen-home">
+      <article class="card" id="attentionCard" hidden>
+        <h2>Needs attention</h2>
+        <div id="attentionList"></div>
+      </article>
+
       <article class="card">
         <h2>Your stack</h2>
         <div class="hero-stack" id="stackAleo">— ALEO</div>
@@ -48,7 +53,51 @@
           <div class="stat"><div class="label">Current value</div><div class="value" id="curValue">—</div></div>
           <div class="stat"><div class="label">P&amp;L</div><div class="value" id="pnl">—</div></div>
         </div>
+        <div class="row" style="margin-top:10px"><span>Break-even price</span><span id="breakEven">—</span></div>
         <p class="hint" id="rewardHint"></p>
+      </article>
+
+      <article class="card">
+        <h2>Holdings</h2>
+        <div class="row"><span>Staked in ZKWorkPool</span><span id="holdStaked">—</span></div>
+        <div class="row"><span>Public wallet ALEO</span><span id="holdWallet">—</span></div>
+        <div class="row"><span>Unstaking</span><span id="holdUnstake">—</span></div>
+        <div class="row"><span>Total ALEO</span><span id="holdTotal">—</span></div>
+        <div class="row"><span>Total value</span><span id="holdValue">—</span></div>
+        <p class="hint" id="holdHint">Add a wallet address to read public ALEO and any ZKWorkPool unstake.</p>
+      </article>
+
+      <article class="card">
+        <h2>Staking rewards</h2>
+        <div class="grid-2">
+          <div class="stat"><div class="label">Per day</div><div class="value" id="rewDay">—</div></div>
+          <div class="stat"><div class="label">Per day USD</div><div class="value" id="rewDayUsd">—</div></div>
+          <div class="stat"><div class="label">30 days</div><div class="value" id="rew30">—</div></div>
+          <div class="stat"><div class="label">1 year</div><div class="value" id="rewYear">—</div></div>
+        </div>
+        <div class="row" style="margin-top:10px"><span>APY, daily compound</span><span id="apyHome">—</span></div>
+        <p class="hint">Estimates use the current ZKWorkPool APR on the staked stack. Speculative entertainment, not financial advice.</p>
+      </article>
+
+      <article class="card">
+        <h2>Daily buy</h2>
+        <div class="row"><span>Schedule</span><span id="buyWhen">7:10 PM CT</span></div>
+        <div class="row"><span>Today’s buy</span><span id="buyAmt">—</span></div>
+        <div class="row"><span>Status</span><span id="buyStatus">—</span></div>
+        <div class="row"><span>Last stake</span><span id="lastStake">—</span></div>
+        <p class="hint" id="buyHint">A stake after 7:00 PM CT counts as that day’s buy landing in ZKWorkPool.</p>
+      </article>
+
+      <article class="card">
+        <h2>Since baseline</h2>
+        <div class="row"><span>Saved</span><span id="baseWhen">Not saved</span></div>
+        <div class="row"><span>Stack change</span><span id="baseStack">—</span></div>
+        <div class="row"><span>Value change</span><span id="baseValue">—</span></div>
+        <div class="actions">
+          <button class="btn" id="saveBaselineBtn">Save baseline</button>
+          <button class="btn" id="clearBaselineBtn">Clear</button>
+        </div>
+        <p class="hint">Baseline stays on this device and compares the staked stack and its dollar value.</p>
       </article>
 
       <article class="card">
@@ -56,6 +105,8 @@
         <div class="row"><span>Coinbase ALEO-USD</span><span id="pxCoinbase">—</span></div>
         <div class="row"><span>Kraken ALEO-USD</span><span id="pxKraken">—</span></div>
         <div class="row"><span>Using</span><span id="pxUsed">—</span></div>
+        <div class="row"><span>24-hour change</span><span id="chg24">—</span></div>
+        <div class="row"><span>24-hour range</span><span id="dayRange">—</span></div>
       </article>
 
       <article class="card">
@@ -64,8 +115,23 @@
         <div class="row"><span>Circulating supply</span><span id="circ">—</span></div>
         <div class="row"><span>30-day change</span><span id="chg30">—</span></div>
         <div class="row"><span>ZKWorkPool APR</span><span id="apr">—</span></div>
+        <div class="row"><span>ZKWorkPool APY</span><span id="apy">—</span></div>
         <div class="row"><span>USDCx on Aleo</span><span id="usdcx">—</span></div>
         <p class="hint">DefiLlama stablecoin figure counts USDCx only, not USAD.</p>
+      </article>
+
+      <article class="card">
+        <h2>Pools</h2>
+        <div class="row"><span>ZKWorkPool APR</span><span id="zkApr">—</span></div>
+        <div class="row"><span>ZKWorkPool APY</span><span id="zkApy">—</span></div>
+        <div class="row"><span>ZKWorkPool stakers</span><span id="zkStakers">—</span></div>
+        <div class="row"><span>ZKWorkPool TVL</span><span id="zkTvl">—</span></div>
+        <div class="row"><span>MainPool APR</span><span id="mainApr">—</span></div>
+        <div class="row"><span>MainPool APY</span><span id="mainApy">—</span></div>
+        <div class="row"><span>MainPool stakers</span><span id="mainStakers">—</span></div>
+        <div class="row"><span>MainPool TVL</span><span id="mainTvl">—</span></div>
+        <div class="row"><span>ZK vs Main</span><span id="poolEdge">—</span></div>
+        <p class="hint">MainPool figures come from the public BetaStaking overview. Your stack stays in ZKWorkPool.</p>
       </article>
     </section>
 
@@ -152,8 +218,18 @@
           <button class="btn primary" id="saveSettingsBtn">Save on this device</button>
           <button class="btn" id="fetchBalBtn">Read balance</button>
         </div>
-        <p class="hint">Wallet address and zkALEO stay in local storage. The address is sent only to the public explorer to read the ZKWorkPool balance and transaction history. No sign-up, ads, or tracking.</p>
+        <p class="hint">Wallet address and zkALEO stay in local storage. The address is sent only to the public explorer to read the ZKWorkPool balance, public ALEO, unstaking state, and transaction history. No sign-up, ads, or tracking.</p>
         <p class="hint" id="settingsMsg"></p>
+      </article>
+      <article class="card">
+        <h2>Backup</h2>
+        <div class="actions">
+          <button class="btn primary" id="backupBtn">Download backup</button>
+        </div>
+        <label for="restoreBackup">Restore backup</label>
+        <input id="restoreBackup" type="file" accept="application/json,.json" />
+        <p class="hint">The backup includes the wallet address, deposit log, scenarios, and baseline. Keep the file private. Restoring replaces the data on this device.</p>
+        <p class="hint" id="backupMsg"></p>
       </article>
       <article class="card">
         <h2>Install</h2>
