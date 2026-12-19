@@ -1,4 +1,4 @@
-const CACHE = "aleo-stack-v7";
+const CACHE = "aleo-stack-v8";
 const SHELL = [
   "./",
   "./index.html",
@@ -38,18 +38,15 @@ self.addEventListener("fetch", (event) => {
 
   if (sameOrigin) {
     event.respondWith(
-      caches.match(req).then((cached) => {
-        const fetched = fetch(req)
-          .then((res) => {
-            if (res && res.ok) {
-              const copy = res.clone();
-              caches.open(CACHE).then((cache) => cache.put(req, copy));
-            }
-            return res;
-          })
-          .catch(() => cached);
-        return cached || fetched;
-      })
+      fetch(req)
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE).then((cache) => cache.put(req, copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match(req))
     );
     return;
   }

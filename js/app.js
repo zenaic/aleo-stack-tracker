@@ -769,7 +769,15 @@
     await refresh(false);
     state.timer = setInterval(() => refresh(false), 60000);
     if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.register("./sw.js").catch(function () {});
+      navigator.serviceWorker.register("./sw.js").then(function (reg) {
+        reg.update().catch(function () {});
+      }).catch(function () {});
+      let refreshing = false;
+      navigator.serviceWorker.addEventListener("controllerchange", function () {
+        if (refreshing) return;
+        refreshing = true;
+        location.reload();
+      });
     }
   }
 
