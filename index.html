@@ -128,7 +128,8 @@
         </div>
         <label for="importCsv">Import CSV</label>
         <input id="importCsv" type="file" accept=".csv,text/csv" />
-        <p class="hint">Columns: datetime_ct, aleo, usd_cost, price, one_time, note.</p>
+        <p class="hint">Columns: datetime_ct, aleo, usd_cost, price, one_time, note. Saving an address also pulls ZKWorkPool deposits and withdrawals onto this device.</p>
+        <p class="hint" id="syncLine"></p>
       </article>
       <article class="card">
         <h2>Deposit log</h2>
@@ -150,7 +151,7 @@
           <button class="btn primary" id="saveSettingsBtn">Save on this device</button>
           <button class="btn" id="fetchBalBtn">Read balance</button>
         </div>
-        <p class="hint">Wallet address and zkALEO stay in local storage. The address is sent only to the public explorer API that reads the ZKWorkPool balance. No sign-up, ads, or tracking.</p>
+        <p class="hint">Wallet address and zkALEO stay in local storage. The address is sent only to the public explorer to read the ZKWorkPool balance and transaction history. No sign-up, ads, or tracking.</p>
         <p class="hint" id="settingsMsg"></p>
       </article>
       <article class="card">

@@ -10,13 +10,35 @@
     return deposits.slice().sort((a, b) => new Date(a.at) - new Date(b.at));
   }
 
+  function isWithdrawal(row) {
+    return row && row.kind === "withdrawal";
+  }
+
   function fifoBasis(deposits, currentAleo) {
-    const lots = sortedDeposits(deposits).map((d) => ({
-      aleo: num(d.aleo),
-      cost: num(d.usdCost)
-    }));
-    const deposited = lots.reduce((s, l) => s + l.aleo, 0);
-    const depositedCost = lots.reduce((s, l) => s + l.cost, 0);
+    const events = sortedDeposits(deposits);
+    const lots = [];
+    let deposited = 0;
+    let depositedCost = 0;
+    for (const event of events) {
+      if (isWithdrawal(event)) {
+        let left = num(event.aleo);
+        while (left > 1e-9 && lots.length) {
+          const lot = lots[0];
+          const take = Math.min(lot.aleo, left);
+          const takeCost = lot.aleo > 0 ? lot.cost * (take / lot.aleo) : 0;
+          lot.aleo -= take;
+          lot.cost -= takeCost;
+          left -= take;
+          if (lot.aleo <= 1e-8) lots.shift();
+        }
+        continue;
+      }
+      lots.push({ aleo: num(event.aleo), cost: num(event.usdCost) });
+      deposited += num(event.aleo);
+      depositedCost += num(event.usdCost);
+    }
+    const remainingAleo = lots.reduce((s, lot) => s + lot.aleo, 0);
+    const remainingCost = lots.reduce((s, lot) => s + lot.cost, 0);
     const stack = Math.max(0, num(currentAleo));
 
     if (stack <= 0) {
@@ -30,28 +52,29 @@
       };
     }
 
-    if (stack + 1e-9 >= deposited) {
+    if (stack + 1e-9 >= remainingAleo) {
       return {
-        totalCost: depositedCost,
+        totalCost: remainingCost,
         depositedCost,
         deposited,
-        rewards: stack - deposited,
-        avgCost: depositedCost / stack,
+        rewards: stack - remainingAleo,
+        avgCost: remainingCost / stack,
         remainingLots: lots
       };
     }
 
-    let left = stack;
-    let cost = 0;
-    const remainingLots = [];
-    for (const lot of lots) {
-      if (left <= 0) break;
-      const take = Math.min(lot.aleo, left);
+    let sell = remainingAleo - stack;
+    const remainingLots = lots.map((lot) => ({ aleo: lot.aleo, cost: lot.cost }));
+    while (sell > 1e-9 && remainingLots.length) {
+      const lot = remainingLots[0];
+      const take = Math.min(lot.aleo, sell);
       const takeCost = lot.aleo > 0 ? lot.cost * (take / lot.aleo) : 0;
-      cost += takeCost;
-      remainingLots.push({ aleo: take, cost: takeCost });
-      left -= take;
+      lot.aleo -= take;
+      lot.cost -= takeCost;
+      sell -= take;
+      if (lot.aleo <= 1e-8) remainingLots.shift();
     }
+    const cost = remainingLots.reduce((s, lot) => s + lot.cost, 0);
     return {
       totalCost: cost,
       depositedCost,
@@ -80,7 +103,7 @@
   }
 
   function historicalPace(deposits, currentAleo, excludeOneTime) {
-    const list = sortedDeposits(deposits);
+    const list = sortedDeposits(deposits).filter((row) => !isWithdrawal(row));
     if (!list.length) return { aleoPerDay: 0, days: 0 };
     const start = new Date(list[0].at);
     const days = Math.max(daysBetween(start, new Date()), 1);
@@ -154,11 +177,13 @@
       if (stack > 0 && days > 0) stack *= Math.pow(factor, days);
       lastT = t;
       while (depIndex < list.length && new Date(list[depIndex].at).getTime() <= t) {
-        stack += num(list[depIndex].aleo);
+        const amount = num(list[depIndex].aleo);
+        stack += isWithdrawal(list[depIndex]) ? -amount : amount;
+        if (stack < 0) stack = 0;
         depIndex += 1;
       }
       const deposited = list
-        .filter((d) => new Date(d.at).getTime() <= t)
+        .filter((d) => !isWithdrawal(d) && new Date(d.at).getTime() <= t)
         .reduce((s, d) => s + num(d.aleo), 0);
       simulated.push({ t, stack, deposits: deposited });
     }
@@ -175,7 +200,11 @@
       });
     }
     if (!points.length) {
-      points.push({ t: end, stack: currentAleo, deposits: list.reduce((s, d) => s + num(d.aleo), 0) });
+      points.push({
+        t: end,
+        stack: currentAleo,
+        deposits: list.filter((d) => !isWithdrawal(d)).reduce((s, d) => s + num(d.aleo), 0)
+      });
     } else {
       points[points.length - 1].stack = currentAleo;
     }
@@ -185,6 +214,7 @@
   global.ASTCalc = {
     GOALS,
     fifoBasis,
+    isWithdrawal,
     dailyRewardAleo,
     dailyBuyAleo,
     projectedDaily,

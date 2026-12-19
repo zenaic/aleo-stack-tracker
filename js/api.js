@@ -214,6 +214,147 @@
     return prices.map((row) => ({ t: Number(row[0]), price: Number(row[1]) })).filter((p) => p.price > 0);
   }
 
+  function transitionAmount(tx, program, fn) {
+    const transitions = (tx && tx.execution && tx.execution.transitions) || [];
+    for (const tr of transitions) {
+      if (tr.program !== program || tr.function !== fn) continue;
+      for (const input of tr.inputs || []) {
+        const match = String(input.value || "").match(/^([0-9]+)u64$/);
+        if (match && Number(match[1]) > 0) return Number(match[1]) / 1e6;
+      }
+    }
+    return 0;
+  }
+
+  async function mapPool(items, limit, worker) {
+    const out = new Array(items.length);
+    let next = 0;
+    async function run() {
+      while (next < items.length) {
+        const index = next;
+        next += 1;
+        out[index] = await worker(items[index], index);
+      }
+    }
+    const runners = [];
+    for (let i = 0; i < Math.min(limit, items.length); i += 1) runners.push(run());
+    await Promise.all(runners);
+    return out;
+  }
+
+  async function poolHistory(address, options) {
+    const known = (options && options.knownIds) || {};
+    const full = !options || options.full !== false;
+    const onProgress = options && options.onProgress;
+    const rows = [];
+    let cursorBn = null;
+    let cursorTid = null;
+    let pages = 0;
+    let reachedKnown = false;
+    const maxPages = full ? 40 : 3;
+
+    while (pages < maxPages) {
+      let url =
+        "https://api.provable.com/v2/mainnet/transactions/address/" +
+        encodeURIComponent(address) +
+        "?limit=50&program_id=zkwork_staking.aleo";
+      if (cursorBn && cursorTid) {
+        url +=
+          "&cursor_block_number=" +
+          encodeURIComponent(cursorBn) +
+          "&cursor_transition_id=" +
+          encodeURIComponent(cursorTid);
+      }
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error("History HTTP " + res.status);
+      const data = await res.json();
+      const txs = Array.isArray(data.transactions) ? data.transactions : [];
+      pages += 1;
+      if (!txs.length) break;
+      for (const row of txs) {
+        if (row.transaction_status && row.transaction_status !== "Accepted") continue;
+        if (row.function_id !== "stake_public" && row.function_id !== "withdraw") continue;
+        if (!full && known[row.transaction_id]) {
+          reachedKnown = true;
+          break;
+        }
+        rows.push(row);
+      }
+      if (onProgress) onProgress(rows.length);
+      if (reachedKnown) break;
+      const nextCursor = data.next_cursor || {};
+      if (!nextCursor.block_number || !nextCursor.transition_id) break;
+      if (String(nextCursor.block_number) === String(cursorBn) && nextCursor.transition_id === cursorTid) break;
+      cursorBn = nextCursor.block_number;
+      cursorTid = nextCursor.transition_id;
+      if (txs.length < 50) break;
+    }
+
+    const unique = [];
+    const seen = {};
+    for (const row of rows) {
+      if (seen[row.transaction_id]) continue;
+      seen[row.transaction_id] = true;
+      unique.push(row);
+    }
+
+    const detailed = await mapPool(unique, 5, async (row) => {
+      const res = await fetch(
+        "https://api.provable.com/v2/mainnet/transaction/" + encodeURIComponent(row.transaction_id),
+        { cache: "no-store" }
+      );
+      if (!res.ok) throw new Error("Transaction HTTP " + res.status);
+      const tx = await res.json();
+      const kind = row.function_id === "withdraw" ? "withdrawal" : "deposit";
+      const aleo = transitionAmount(tx, "zkwork_staking.aleo", row.function_id);
+      return {
+        tx: row.transaction_id,
+        at: new Date(Number(row.block_timestamp) * 1000).toISOString(),
+        kind,
+        aleo
+      };
+    });
+
+    return {
+      events: detailed.filter((event) => event.aleo > 0),
+      complete: full && !reachedKnown && pages < maxPages,
+      pages
+    };
+  }
+
+  async function dailyPrices(fromMs, toMs) {
+    const start = Math.floor(fromMs / 1000) - 86400;
+    const end = Math.floor(toMs / 1000) + 86400;
+    const points = [];
+    let cursor = start;
+    while (cursor < end) {
+      const chunkEnd = Math.min(end, cursor + 86400 * 299);
+      const url =
+        "https://api.exchange.coinbase.com/products/ALEO-USD/candles?granularity=86400&start=" +
+        new Date(cursor * 1000).toISOString() +
+        "&end=" +
+        new Date(chunkEnd * 1000).toISOString();
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data)) {
+            data.forEach((row) => {
+              const t = Number(row[0]) * 1000;
+              const price = Number(row[4]);
+              if (t && price > 0) points.push({ t, price });
+            });
+          }
+        }
+      } catch (err) {
+        /* Fall through to whatever prices were collected. */
+      }
+      cursor = chunkEnd;
+    }
+    points.sort((a, b) => a.t - b.t);
+    return points;
+  }
+
   async function priceHistory(range) {
     try {
       return { points: await coinbaseCandles(range), source: "Coinbase", stale: false };
@@ -308,6 +449,8 @@
     refreshMarket,
     priceHistory,
     zkBalance,
+    poolHistory,
+    dailyPrices,
     rangeMs
   };
 })(window);

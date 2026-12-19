@@ -3,7 +3,8 @@
     settings: "ast.settings",
     deposits: "ast.deposits",
     scenarios: "ast.scenarios",
-    market: "ast.market"
+    market: "ast.market",
+    sync: "ast.sync"
   };
 
   const DEFAULT_SCENARIOS = {
@@ -75,6 +76,14 @@
     write(KEYS.market, snapshot);
   }
 
+  function syncState() {
+    return read(KEYS.sync, null);
+  }
+
+  function saveSync(next) {
+    write(KEYS.sync, next);
+  }
+
   function uid() {
     return "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   }
@@ -89,6 +98,8 @@
     saveScenarios,
     market,
     saveMarket,
+    syncState,
+    saveSync,
     uid
   };
 })(window);
