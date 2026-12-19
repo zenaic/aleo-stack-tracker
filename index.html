@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ALEO Stack" />
+  <meta name="description" content="Private ALEO stack tracker. Personal data stays on this device." />
+  <title>Aleo Stack Tracker</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" href="icons/icon-192.png" />
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <h1>Aleo Stack Tracker</h1>
+        <p id="updatedLine">Waiting for live data…</p>
+      </div>
+      <div class="pill" id="statusPill">Idle</div>
+    </header>
+
+    <div class="banner" id="offlineBanner" hidden>Offline. Showing last-known data stored on this device.</div>
+    <div class="banner" id="setupBanner">Add your zkALEO balance in Settings to start tracking. Wallet address stays on this device.</div>
+
+    <section class="screen active" id="screen-home">
+      <article class="card">
+        <h2>Your stack</h2>
+        <div class="hero-stack" id="stackAleo">— ALEO</div>
+        <div class="hero-value" id="stackUsd">—</div>
+        <p class="hint" id="stackHint">ALEO = zkALEO × exchange rate</p>
+        <div class="grid-2" style="margin-top:12px">
+          <div class="stat"><div class="label">zkALEO</div><div class="value" id="zkBal">—</div></div>
+          <div class="stat"><div class="label">Exchange rate</div><div class="value" id="exRate">—</div></div>
+        </div>
+      </article>
+
+      <article class="card">
+        <h2>Cost basis · FIFO</h2>
+        <div class="grid-2">
+          <div class="stat"><div class="label">Total cost</div><div class="value" id="totalCost">—</div></div>
+          <div class="stat"><div class="label">Average cost</div><div class="value" id="avgCost">—</div></div>
+          <div class="stat"><div class="label">Current value</div><div class="value" id="curValue">—</div></div>
+          <div class="stat"><div class="label">P&amp;L</div><div class="value" id="pnl">—</div></div>
+        </div>
+        <p class="hint" id="rewardHint"></p>
+      </article>
+
+      <article class="card">
+        <h2>Price</h2>
+        <div class="row"><span>Coinbase ALEO-USD</span><span id="pxCoinbase">—</span></div>
+        <div class="row"><span>Kraken ALEO-USD</span><span id="pxKraken">—</span></div>
+        <div class="row"><span>Using</span><span id="pxUsed">—</span></div>
+      </article>
+
+      <article class="card">
+        <h2>Market</h2>
+        <div class="row"><span>Market cap</span><span id="mcap">—</span></div>
+        <div class="row"><span>Circulating supply</span><span id="circ">—</span></div>
+        <div class="row"><span>30-day change</span><span id="chg30">—</span></div>
+        <div class="row"><span>ZKWorkPool APR</span><span id="apr">—</span></div>
+        <div class="row"><span>USDCx on Aleo</span><span id="usdcx">—</span></div>
+        <p class="hint">DefiLlama stablecoin figure counts USDCx only, not USAD.</p>
+      </article>
+    </section>
+
+    <section class="screen" id="screen-charts">
+      <article class="card">
+        <h2>Price chart</h2>
+        <div class="range" id="priceRange">
+          <button data-range="1w" class="active">1 week</button>
+          <button data-range="1m">1 month</button>
+          <button data-range="3m">3 months</button>
+          <button data-range="1y">1 year</button>
+        </div>
+        <canvas class="chart" id="priceChart"></canvas>
+        <p class="hint" id="priceChartSrc"></p>
+      </article>
+      <article class="card">
+        <h2>Stack-value chart</h2>
+        <div class="range" id="valueRange">
+          <button data-range="1w" class="active">1 week</button>
+          <button data-range="1m">1 month</button>
+          <button data-range="3m">3 months</button>
+          <button data-range="1y">1 year</button>
+        </div>
+        <canvas class="chart" id="valueChart"></canvas>
+        <p class="hint">Stack value uses reconstructed holdings × historical price.</p>
+      </article>
+      <article class="card">
+        <h2>Stack growth</h2>
+        <canvas class="chart" id="growthChart"></canvas>
+        <p class="hint">Built from the deposit log plus staking rewards, scaled to the current stack.</p>
+      </article>
+    </section>
+
+    <section class="screen" id="screen-goals">
+      <article class="card">
+        <h2>Goals</h2>
+        <div id="goalList"></div>
+      </article>
+      <article class="card">
+        <h2>Pace</h2>
+        <div class="row"><span>Daily buy</span><span id="paceBuy">—</span></div>
+        <div class="row"><span>Projected ALEO / day</span><span id="paceProj">—</span></div>
+        <div class="row"><span>All deposits</span><span id="paceAll">—</span></div>
+        <div class="row"><span>Excluding one-time</span><span id="paceEx">—</span></div>
+        <p class="hint">Auto-buy assumed at 7:10 PM CT. Goal dates use daily buys at the current price plus staking rewards at the current APR.</p>
+      </article>
+      <article class="card">
+        <h2>12-month projection</h2>
+        <p class="hint">Speculative entertainment, not financial advice.</p>
+        <div id="scenarioEditors"></div>
+        <div id="scenarioResults"></div>
+        <div class="row"><span>Probability-weighted value</span><span id="scenarioEv">—</span></div>
+      </article>
+    </section>
+
+    <section class="screen" id="screen-log">
+      <article class="card">
+        <div class="inline">
+          <button class="btn primary" id="addDepositBtn">Add deposit</button>
+          <button class="btn" id="exportCsvBtn">Export CSV</button>
+        </div>
+        <label for="importCsv">Import CSV</label>
+        <input id="importCsv" type="file" accept=".csv,text/csv" />
+        <p class="hint">Columns: datetime_ct, aleo, usd_cost, price, one_time, note.</p>
+      </article>
+      <article class="card">
+        <h2>Deposit log</h2>
+        <div id="depositList"></div>
+      </article>
+    </section>
+
+    <section class="screen" id="screen-settings">
+      <article class="card">
+        <h2>Wallet and balance</h2>
+        <label for="walletInput">Aleo wallet address</label>
+        <input id="walletInput" autocomplete="off" spellcheck="false" placeholder="aleo1…" />
+        <label for="zkInput">zkALEO balance</label>
+        <input id="zkInput" inputmode="decimal" />
+        <label class="check"><input id="autoFetch" type="checkbox" checked /> Refresh zkALEO from the public explorer when an address is saved</label>
+        <label for="buyInput">Daily auto-buy (USD)</label>
+        <input id="buyInput" inputmode="decimal" />
+        <div class="actions">
+          <button class="btn primary" id="saveSettingsBtn">Save on this device</button>
+          <button class="btn" id="fetchBalBtn">Read balance</button>
+        </div>
+        <p class="hint">Wallet address and zkALEO stay in local storage. The address is sent only to the public explorer API that reads the ZKWorkPool balance. No sign-up, ads, or tracking.</p>
+        <p class="hint" id="settingsMsg"></p>
+      </article>
+      <article class="card">
+        <h2>Install</h2>
+        <p class="hint">On iPhone: Share → Add to Home Screen. On Android Chrome: menu → Install app / Add to Home screen. After the first load, last-known data works offline.</p>
+      </article>
+    </section>
+  </div>
+
+  <nav class="nav">
+    <div class="nav-inner">
+      <button data-screen="home" class="active">Home</button>
+      <button data-screen="charts">Charts</button>
+      <button data-screen="goals">Goals</button>
+      <button data-screen="log">Log</button>
+      <button data-screen="settings">Settings</button>
+    </div>
+  </nav>
+
+  <div class="modal" id="depositModal">
+    <div class="sheet">
+      <h2 id="depositModalTitle">Add deposit</h2>
+      <label for="depDate">Date (Central)</label>
+      <input id="depDate" type="date" />
+      <label for="depTime">Time (Central)</label>
+      <input id="depTime" type="time" />
+      <label for="depAleo">ALEO amount</label>
+      <input id="depAleo" inputmode="decimal" />
+      <label for="depUsd">USD cost</label>
+      <input id="depUsd" inputmode="decimal" />
+      <label for="depPrice">Price at the time (optional)</label>
+      <input id="depPrice" inputmode="decimal" />
+      <label for="depNote">Note</label>
+      <input id="depNote" />
+      <label class="check"><input id="depOneTime" type="checkbox" /> One-time large deposit</label>
+      <div class="actions">
+        <button class="btn" id="cancelDepositBtn">Cancel</button>
+        <button class="btn primary" id="saveDepositBtn">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/time.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/calc.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

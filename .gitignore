@@ -1,0 +1,6 @@
+local-data/
+.env
+.env.*
+*.pem
+Thumbs.db
+Desktop.ini
