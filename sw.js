@@ -1,15 +1,19 @@
-const CACHE = "aleo-stack-1";
+const CACHE = "aleo-stack-8";
 const SHELL = [
   "./",
   "./index.html",
+  "./erp.html",
   "./css/app.css",
+  "./css/erp.css",
   "./js/time.js",
   "./js/store.js",
+  "./js/privacy.js",
   "./js/calc.js",
   "./js/api.js",
   "./js/charts.js",
   "./js/news.js",
   "./js/app.js",
+  "./js/erp.js",
   "./manifest.webmanifest",
   "./icons/icon-192.png",
   "./icons/icon-512.png",

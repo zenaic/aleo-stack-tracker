@@ -181,6 +181,34 @@
     return { height, stale };
   }
 
+  async function blockMeta(height) {
+    const { data } = await getJson(
+      "https://api.explorer.provable.com/v1/mainnet/block/" + encodeURIComponent(height),
+      "block-" + height
+    );
+    const meta = data && data.header && data.header.metadata ? data.header.metadata : null;
+    const timestamp = Number(meta && meta.timestamp);
+    const blockHeight = Number(meta && meta.height);
+    if (!(timestamp > 0) || !(blockHeight > 0)) throw new Error("Block time missing");
+    return { height: blockHeight, timestamp };
+  }
+
+  async function blockSeconds() {
+    const cached = cacheGet("block-pace");
+    if (cached && Date.now() - cached.at < 10 * 60000 && Number(cached.data) > 0) {
+      return { seconds: Number(cached.data), stale: false };
+    }
+    const latest = await latestHeight();
+    const olderHeight = Math.max(1, latest.height - 300);
+    const pair = await Promise.all([blockMeta(latest.height), blockMeta(olderHeight)]);
+    const deltaTime = pair[0].timestamp - pair[1].timestamp;
+    const deltaHeight = pair[0].height - pair[1].height;
+    const seconds = deltaHeight > 0 && deltaTime > 0 ? deltaTime / deltaHeight : 0;
+    if (!(seconds > 0.4) || seconds > 40) throw new Error("Block pace missing");
+    cacheSet("block-pace", seconds);
+    return { seconds, stale: false };
+  }
+
   async function onchainRate() {
     const { data, stale } = await getText(
       "https://api.explorer.provable.com/v1/mainnet/program/zkwork_staking.aleo/mapping/state/true",
@@ -460,6 +488,8 @@
       unstakeHeight: null,
       blockHeight: null,
       unstakeReady: false,
+      unstakeEtaAt: null,
+      blockSeconds: null,
       stakers: null,
       tvl: null,
       mainApr: null,
@@ -527,7 +557,8 @@
         autoFetch ? zkBalance(wallet) : Promise.resolve(null),
         publicBalance(wallet),
         unstakingState(wallet),
-        latestHeight()
+        latestHeight(),
+        unstakingState(wallet).then((state) => (state.aleo > 0 ? blockSeconds() : null)).catch(() => null)
       ]);
       if (autoFetch) {
         if (holdingTasks[0].status === "fulfilled" && holdingTasks[0].value) {
@@ -542,8 +573,15 @@
       } else result.errors.push("Unstaking");
       if (holdingTasks[3].status === "fulfilled") result.blockHeight = holdingTasks[3].value.height;
       else result.errors.push("Block height");
+      if (holdingTasks[4] && holdingTasks[4].status === "fulfilled" && holdingTasks[4].value) {
+        result.blockSeconds = holdingTasks[4].value.seconds;
+      }
       if (result.unstakingAleo > 0 && result.unstakeHeight && result.blockHeight) {
         result.unstakeReady = result.blockHeight >= result.unstakeHeight;
+        if (!result.unstakeReady && result.blockSeconds > 0) {
+          const waitMs = (result.unstakeHeight - result.blockHeight) * result.blockSeconds * 1000;
+          result.unstakeEtaAt = new Date(Date.now() + waitMs).toISOString();
+        }
       }
     }
 
@@ -561,6 +599,8 @@
         "unstakingAleo",
         "unstakeHeight",
         "blockHeight",
+        "blockSeconds",
+        "unstakeEtaAt",
         "stakers",
         "tvl",
         "apy"
@@ -569,6 +609,10 @@
       });
       if (result.unstakingAleo > 0 && result.unstakeHeight && result.blockHeight) {
         result.unstakeReady = result.blockHeight >= result.unstakeHeight;
+        if (!result.unstakeReady && result.blockSeconds > 0 && !result.unstakeEtaAt) {
+          const waitMs = (result.unstakeHeight - result.blockHeight) * result.blockSeconds * 1000;
+          result.unstakeEtaAt = new Date(Date.now() + waitMs).toISOString();
+        }
       }
     }
 

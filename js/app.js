@@ -16,8 +16,8 @@
     toastTimer: null,
     news: ASTNews.cached(),
     newsFilter: "all",
-    radarAngle: 0,
-    radarFrame: null
+    priceBackfill: false,
+    scanning: false
   };
 
   function money(n, digits) {
@@ -225,18 +225,16 @@
     if (name === "charts") renderCharts();
     if (name === "radar") {
       renderRadar();
-      startRadar();
       const items = (state.news && state.news.items) || [];
       ASTNews.markSeen(items.map((item) => ASTNews.itemId(item)));
       renderNewsBadge();
-    } else {
-      stopRadar();
     }
   }
 
   function newsItems() {
     const items = (state.news && state.news.items) || [];
     if (state.newsFilter === "all") return items;
+    if (state.newsFilter === "major") return items.filter((item) => item.impact);
     return items.filter((item) => item.kind === state.newsFilter);
   }
 
@@ -246,19 +244,73 @@
     const badge = $("radarNavBadge");
     badge.textContent = String(count);
     badge.classList.toggle("show", count > 0 && state.screen !== "radar");
-    $("radarBadge").textContent = count ? count + " new" : items.length ? items.length + " stories" : "Quiet";
+    $("radarBadge").textContent = count ? count + " new" : items.length ? items.length + " items" : "Quiet";
     $("radarBadge").className = "chip" + (count ? " good" : "");
     $("radarLead").textContent = items.length
       ? items[0].title
       : "No Aleo headlines cached yet.";
   }
 
+  function kindLabel(item) {
+    if (item.kind === "official") return "Official";
+    if (item.kind === "tweet") return "Post";
+    return "Market";
+  }
+
+  function watchCounts(items) {
+    return {
+      all: items.length,
+      official: items.filter((item) => item.kind === "official").length,
+      market: items.filter((item) => item.kind === "market").length,
+      tweet: items.filter((item) => item.kind === "tweet").length,
+      major: items.filter((item) => item.impact).length,
+      fresh: ASTNews.unseenCount(items)
+    };
+  }
+
+  function renderWatchMetrics(items) {
+    const counts = watchCounts(items);
+    const cells = [
+      ["all", counts.all, "Items"],
+      ["major", counts.major, "Major"],
+      ["tweet", counts.tweet, "Posts"],
+      ["official", counts.official, "Official"]
+    ];
+    $("watchMetrics").innerHTML = cells.map((cell) => (
+      '<button class="watch-metric' + (state.newsFilter === cell[0] ? " active" : "") + '" type="button" data-filter="' + cell[0] + '"><b>' +
+      cell[1] + "</b><span>" + cell[2] + "</span></button>"
+    )).join("");
+  }
+
   function renderRadar() {
+    const all = (state.news && state.news.items) || [];
     const items = newsItems();
-    const status = state.news && state.news.at
-      ? (state.news.stale ? "Showing last scan from " : "Last scan ") + ASTTime.formatDateTime(state.news.at)
-      : "Scanning public Aleo headlines…";
+    const scan = $("scanLine");
+    if (scan) scan.hidden = !state.scanning;
+    const status = state.scanning
+      ? "Scanning public Aleo sources…"
+      : state.news && state.news.at
+        ? (state.news.stale ? "Showing last scan from " : "Last scan ") + ASTTime.formatDateTime(state.news.at) +
+          (state.news.failed ? " · " + state.news.failed + " sources missed" : "")
+        : "Waiting for the first scan.";
     $("radarStatus").textContent = status;
+    renderWatchMetrics(all);
+
+    const mentionsAleo = (item) => /\baleo\b|\$aleo|zkaleo|@aleohq|usdcx|usad/i.test(item.title || "");
+    const feature = items.find((item) => item.impact && mentionsAleo(item)) || items.find(mentionsAleo) || items[0];
+    const featureBtn = $("watchFeature");
+    if (feature && featureBtn) {
+      featureBtn.hidden = false;
+      featureBtn.dataset.news = feature.url;
+      featureBtn.innerHTML =
+        '<div class="kicker">' + (feature.impact ? "Latest major item" : "Latest in this filter") + "</div>" +
+        "<strong>" + escapeHtml(feature.title) + "</strong>" +
+        '<div class="tiny">' + escapeHtml(feature.source) + " · " +
+        (feature.at ? ASTTime.formatDateTime(feature.at) : "Date unknown") + "</div>";
+    } else if (featureBtn) {
+      featureBtn.hidden = true;
+    }
+
     if (!items.length) {
       $("newsList").innerHTML = '<div class="empty">No headlines in this filter yet.</div>';
       return;
@@ -267,106 +319,32 @@
     ASTNews.seenIds().forEach((id) => {
       seen[id] = true;
     });
+    let lastDay = "";
     $("newsList").innerHTML = items.map((item, index) => {
+      const day = item.at ? ASTTime.formatDate(item.at) : "Date unknown";
+      const heading = day !== lastDay ? '<div class="day-label">' + day + "</div>" : "";
+      lastDay = day;
       const fresh = !seen[ASTNews.itemId(item)];
       return (
+        heading +
         '<button class="news-item" type="button" data-news="' +
         escapeHtml(item.url) +
         '" style="animation-delay:' +
-        Math.min(index, 8) * 0.04 +
-        's"><strong>' +
+        Math.min(index, 8) * 0.03 +
+        's"><time>' +
+        (item.at ? ASTTime.formatTime(item.at).replace(" CT", "") : "—") +
+        "</time><div><strong>" +
         escapeHtml(item.title) +
         '</strong><div class="tiny"><span>' +
         escapeHtml(item.source) +
-        "</span><span>" +
-        (item.at ? ASTTime.formatDateTime(item.at) : "Date unknown") +
+        '</span><span class="news-kind">' +
+        kindLabel(item) +
         "</span>" +
+        (item.impact ? '<span class="news-major">Major</span>' : "") +
         (fresh ? '<span class="news-new">New</span>' : "") +
-        "</div></button>"
+        "</div></div></button>"
       );
     }).join("");
-  }
-
-  function hashAngle(text) {
-    let hash = 0;
-    String(text).split("").forEach((ch) => {
-      hash = (hash * 31 + ch.charCodeAt(0)) % 360;
-    });
-    return (hash * Math.PI) / 180;
-  }
-
-  function drawRadar() {
-    const canvas = $("radarCanvas");
-    if (!canvas) return;
-    const dpr = window.devicePixelRatio || 1;
-    const cssW = canvas.clientWidth || 320;
-    const cssH = canvas.clientHeight || 240;
-    canvas.width = Math.floor(cssW * dpr);
-    canvas.height = Math.floor(cssH * dpr);
-    const ctx = canvas.getContext("2d");
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, cssW, cssH);
-    const cx = cssW / 2;
-    const cy = cssH / 2;
-    const radius = Math.min(cx, cy) - 12;
-    ctx.strokeStyle = "rgba(62, 224, 197, 0.28)";
-    ctx.lineWidth = 1;
-    for (let i = 1; i <= 3; i += 1) {
-      ctx.beginPath();
-      ctx.arc(cx, cy, (radius * i) / 3, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-    ctx.beginPath();
-    ctx.moveTo(cx - radius, cy);
-    ctx.lineTo(cx + radius, cy);
-    ctx.moveTo(cx, cy - radius);
-    ctx.lineTo(cx, cy + radius);
-    ctx.stroke();
-
-    const sweep = ctx.createRadialGradient(cx, cy, 0, cx, cy, radius);
-    sweep.addColorStop(0, "rgba(62, 224, 197, 0.02)");
-    sweep.addColorStop(1, "rgba(62, 224, 197, 0.2)");
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.arc(cx, cy, radius, state.radarAngle - 0.55, state.radarAngle);
-    ctx.closePath();
-    ctx.fillStyle = sweep;
-    ctx.fill();
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.cos(state.radarAngle) * radius, cy + Math.sin(state.radarAngle) * radius);
-    ctx.strokeStyle = "#3ee0c5";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    newsItems().slice(0, 12).forEach((item, index) => {
-      const angle = hashAngle(item.id || item.title);
-      const ageDays = item.at ? Math.max(0, (Date.now() - new Date(item.at).getTime()) / 86400000) : 20;
-      const dist = radius * Math.min(0.88, 0.28 + Math.min(ageDays, 40) / 55);
-      const x = cx + Math.cos(angle) * dist;
-      const y = cy + Math.sin(angle) * dist;
-      const pulse = 3.2 + Math.sin(state.radarAngle * 3 + index) * 1.1;
-      ctx.beginPath();
-      ctx.fillStyle = item.kind === "official" ? "#3ee0c5" : "#7dd3fc";
-      ctx.arc(x, y, pulse, 0, Math.PI * 2);
-      ctx.fill();
-    });
-  }
-
-  function startRadar() {
-    stopRadar();
-    const step = (now) => {
-      if (state.screen !== "radar") return;
-      if (!reducedMotion()) state.radarAngle = (now / 1400) % (Math.PI * 2);
-      drawRadar();
-      state.radarFrame = requestAnimationFrame(step);
-    };
-    state.radarFrame = requestAnimationFrame(step);
-  }
-
-  function stopRadar() {
-    if (state.radarFrame) cancelAnimationFrame(state.radarFrame);
-    state.radarFrame = null;
   }
 
   async function loadNews(manual) {
@@ -376,15 +354,23 @@
       renderNewsBadge();
       if (state.screen === "radar") renderRadar();
     }
+    state.scanning = true;
+    if (state.screen === "radar") renderRadar();
     try {
       state.news = await ASTNews.scan();
+      state.scanning = false;
       renderNewsBadge();
       if (state.screen === "radar") renderRadar();
-      if (manual) showToast(state.news.items.length + " Aleo stories on the radar");
+      if (manual) showToast(state.news.items.length + " Aleo items on the watch");
+      const { aleo: stack } = currentStack();
+      const price = state.market && state.market.price ? state.market.price : 0;
+      checkAlerts({ stack, price, market: state.market || {}, buy: dailyBuyState(ASTStore.deposits()) });
     } catch (err) {
+      state.scanning = false;
+      if (state.screen === "radar") renderRadar();
       if (!state.news) {
-        $("radarLead").textContent = "News radar could not scan right now.";
-        $("radarStatus").textContent = "News scan failed. Cached headlines will appear after a successful scan.";
+        $("radarLead").textContent = "The watch could not scan right now.";
+        $("radarStatus").textContent = "Scan failed. Cached headlines will appear after a successful scan.";
       }
     }
   }
@@ -452,23 +438,21 @@
     const totalValue = price > 0 ? totalAleo * price : NaN;
     $("holdStaked").textContent = stack > 0 ? aleo(stack) + " ALEO" : "—";
     $("holdWallet").textContent = walletAleo == null ? "—" : aleo(walletAleo, 6) + " ALEO";
-    $("holdUnstake").textContent =
-      unstakingAleo == null
-        ? "—"
-        : unstakingAleo > 0
-          ? aleo(unstakingAleo) + " ALEO" + (market.unstakeReady ? " · ready" : " · waiting")
-          : "None";
     $("holdTotal").textContent = totalAleo > 0 ? aleo(totalAleo) + " ALEO" : "—";
     $("holdValue").textContent = totalAleo > 0 && Number.isFinite(totalValue) ? money(totalValue) : "—";
     if (!settings.wallet) {
       $("holdHint").textContent = "Add a wallet address to read public ALEO and any ZKWorkPool unstake.";
     } else if (unstakingAleo > 0 && market.unstakeHeight) {
-      $("holdHint").textContent = market.unstakeReady
-        ? "Unstaking has reached block " + market.unstakeHeight + ". Withdraw it in the staking app when you want the ALEO back in the wallet."
-        : "Unstaking unlocks at block " + market.unstakeHeight + (market.blockHeight ? ". Current block " + market.blockHeight + "." : ".");
+      $("holdHint").textContent = unstakeHint(market);
     } else {
       $("holdHint").textContent = "Total adds staked ALEO, public wallet ALEO, and anything still unstaking.";
     }
+    $("holdUnstake").textContent =
+      unstakingAleo == null
+        ? "—"
+        : unstakingAleo > 0
+          ? aleo(unstakingAleo) + " ALEO · " + unstakeShort(market)
+          : "None";
 
     const dailyReward = ASTCalc.dailyRewardAleo(stack, market.apr || 0);
     $("rewDay").textContent = stack > 0 && dailyReward > 0 ? aleo(dailyReward, 4) + " ALEO" : "—";
@@ -488,6 +472,10 @@
       ? aleo(buy.lastStake.aleo) + " ALEO · " + ASTTime.formatDateTime(buy.lastStake.at)
       : "—";
     $("buyHint").textContent = buy.hint;
+    renderBuyWeek(deposits);
+    renderVisitRecap(stack, value, price, buy);
+    renderBackupBanner();
+    checkAlerts({ stack, price, market, buy });
 
     const base = ASTStore.baseline();
     if (base && Number.isFinite(base.stack)) {
@@ -619,7 +607,7 @@
     } else if (info.unstakingAleo > 0) {
       items.push({
         tone: "warn",
-        text: aleo(info.unstakingAleo) + " ALEO is unstaking until block " + (market.unstakeHeight || "—") + "."
+        text: aleo(info.unstakingAleo) + " ALEO is unstaking. " + unstakeShort(market) + "."
       });
     }
     if (info.walletAleo > 1) {
@@ -792,6 +780,200 @@
     $("scenarioEv").textContent = weight ? money(ev * (100 / weight)) : "—";
   }
 
+  function unstakeShort(market) {
+    if (!market) return "waiting";
+    if (market.unstakeReady) return "ready";
+    if (market.unstakeEtaAt) {
+      const ms = new Date(market.unstakeEtaAt).getTime() - Date.now();
+      if (ms <= 0) return "ready soon";
+      const minutes = Math.max(1, Math.round(ms / 60000));
+      if (minutes < 90) return "about " + minutes + " min";
+      const hours = minutes / 60;
+      return "about " + (hours >= 10 ? Math.round(hours) : hours.toFixed(1)) + " hr";
+    }
+    if (market.unstakeHeight && market.blockHeight) {
+      return Math.max(0, market.unstakeHeight - market.blockHeight) + " blocks left";
+    }
+    return "waiting";
+  }
+
+  function unstakeHint(market) {
+    if (market.unstakeReady) {
+      return "Unstaking is ready. Withdraw it in the staking app when you want the ALEO back in the wallet. Unlock block " + market.unstakeHeight + ".";
+    }
+    const when = market.unstakeEtaAt ? " Estimated ready " + ASTTime.formatDateTime(market.unstakeEtaAt) + "." : "";
+    return "Unstaking unlocks at block " + market.unstakeHeight + (market.blockHeight ? ". Current block " + market.blockHeight + "." : ".") + when + " The time is an estimate from recent block speed.";
+  }
+
+  function renderBuyWeek(deposits) {
+    const log = ASTStore.buyLog();
+    const rows = [];
+    for (let i = 6; i >= 0; i -= 1) {
+      const day = new Date(Date.now() - i * 86400000);
+      const key = ASTTime.toDateInput(day);
+      const slot = new Date(ASTTime.zonedLocalToUtc(key, "19:10"));
+      const windowStart = slot.getTime() - 10 * 60000;
+      const windowEnd = slot.getTime() + 6 * 3600000;
+      const landed = deposits.find((row) => {
+        if (ASTCalc.isWithdrawal(row)) return false;
+        const at = new Date(row.at).getTime();
+        return at >= windowStart && at <= windowEnd;
+      });
+      let status = "Waiting";
+      let tone = "";
+      if (landed) {
+        status = "Landed";
+        tone = "good";
+        log[key] = { status: "landed", at: landed.at, aleo: landed.aleo };
+      } else if (Date.now() > slot.getTime() + 3 * 3600000) {
+        status = "Missed";
+        tone = "bad";
+        log[key] = { status: "missed", at: slot.toISOString() };
+      } else if (Date.now() < slot.getTime()) {
+        status = "Upcoming";
+      }
+      rows.push('<div class="row"><span>' + ASTTime.formatDate(slot) + '</span><span class="' + tone + '">' + status + "</span></div>");
+    }
+    ASTStore.saveBuyLog(log);
+    if ($("buyWeek")) $("buyWeek").innerHTML = rows.join("");
+  }
+
+  function renderVisitRecap(stack, value, price, buy) {
+    const visit = state.visitBase;
+    const lines = [];
+    if (visit && stack > 0 && Number.isFinite(visit.stack)) {
+      const dAleo = stack - visit.stack;
+      const dUsd = Number.isFinite(value) && Number.isFinite(visit.value) ? value - visit.value : NaN;
+      lines.push("Stack " + (dAleo >= 0 ? "+" : "") + aleo(dAleo) + " ALEO" + (Number.isFinite(dUsd) ? ", value " + (dUsd >= 0 ? "+" : "") + money(dUsd) : "") + ".");
+      const since = new Date(visit.at).getTime();
+      const fresh = ASTStore.deposits().filter((row) => new Date(row.at).getTime() > since);
+      const added = fresh.filter((row) => !ASTCalc.isWithdrawal(row));
+      const removed = fresh.filter((row) => ASTCalc.isWithdrawal(row));
+      if (added.length) lines.push(added.length + " new deposit" + (added.length === 1 ? "" : "s") + " in the log.");
+      if (removed.length) lines.push(removed.length + " withdrawal" + (removed.length === 1 ? "" : "s") + " in the log.");
+    } else {
+      lines.push("Open the app again later to compare the stack with this visit.");
+    }
+    if (price > 0 && state.market && Number.isFinite(state.market.change24h)) {
+      lines.push("ALEO is " + (state.market.change24h >= 0 ? "up " : "down ") + Math.abs(state.market.change24h).toFixed(2) + "% over 24 hours.");
+    }
+    if (buy && buy.label) lines.push("Daily buy: " + buy.label + ".");
+    const unseen = ASTNews.unseenCount((state.news && state.news.items) || []);
+    const major = ((state.news && state.news.items) || []).filter((item) => item.impact).length;
+    if (unseen) lines.push(unseen + " new watch item" + (unseen === 1 ? "" : "s") + ".");
+    if (major) lines.push(major + " major item" + (major === 1 ? "" : "s") + " on the watch.");
+    $("visitRecap").innerHTML = lines.map((line) => '<div class="row"><span>' + escapeHtml(line) + "</span></div>").join("");
+  }
+
+  function renderBackupBanner() {
+    const banner = $("backupBanner");
+    if (!banner) return;
+    const meta = ASTStore.backupMeta();
+    const age = meta && meta.at ? Date.now() - new Date(meta.at).getTime() : Infinity;
+    banner.hidden = age < 14 * 86400000;
+  }
+
+  function alertState() {
+    return readJson("ast.alertState", {});
+  }
+
+  function noteAlert(key, text) {
+    const seen = alertState();
+    if (seen[key]) return;
+    seen[key] = new Date().toISOString();
+    writeJson("ast.alertState", seen);
+    showToast(text);
+    const prefs = ASTStore.alerts();
+    if (prefs.notify && "Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification("Aleo Stack Tracker", { body: text });
+      } catch (err) {
+        /* Some installed apps block page notifications. */
+      }
+    }
+  }
+
+  function clearAlert(key) {
+    const seen = alertState();
+    if (!seen[key]) return;
+    delete seen[key];
+    writeJson("ast.alertState", seen);
+  }
+
+  function checkAlerts(info) {
+    const prefs = ASTStore.alerts();
+    const price = info.price;
+    if (prefs.priceBelow > 0 && price > 0 && price <= prefs.priceBelow) {
+      noteAlert("below-" + prefs.priceBelow, "ALEO is at or below " + money(prefs.priceBelow, 4) + ".");
+    } else clearAlert("below-" + prefs.priceBelow);
+    if (prefs.priceAbove > 0 && price > 0 && price >= prefs.priceAbove) {
+      noteAlert("above-" + prefs.priceAbove, "ALEO is at or above " + money(prefs.priceAbove, 4) + ".");
+    } else clearAlert("above-" + prefs.priceAbove);
+    if (prefs.unstake && info.market && info.market.unstakeReady && info.market.unstakingAleo > 0) {
+      noteAlert("unstake-ready", "Unstaking is ready to withdraw.");
+    } else clearAlert("unstake-ready");
+    if (prefs.missedBuy && info.buy && info.buy.late) {
+      noteAlert("missed-" + ASTTime.toDateInput(new Date()), "The daily buy has not shown up in the log yet.");
+    }
+    if (prefs.goalNear && info.stack > 0) {
+      const goal = nextGoal(info.stack);
+      if (goal && info.stack / goal >= 0.95) noteAlert("goal-" + goal, "The stack is within 5% of " + compact(goal) + " ALEO.");
+    }
+    if (prefs.major) {
+      const major = ((state.news && state.news.items) || []).find((item) => item.impact);
+      if (major) noteAlert("major-" + ASTNews.itemId(major), "Major Aleo item: " + major.title);
+    }
+  }
+
+  function renderRealized() {
+    const price = state.market && state.market.price ? state.market.price : 0;
+    const result = ASTCalc.fifoRealized(ASTStore.deposits(), price);
+    const withdrawn = result.sales.reduce((sum, row) => sum + row.aleo, 0);
+    $("realAleo").textContent = withdrawn > 0 ? aleo(withdrawn) + " ALEO" : "None";
+    $("realCost").textContent = result.sales.length ? money(result.cost) : "—";
+    $("realProceeds").textContent = result.sales.length ? money(result.proceeds) : "—";
+    $("realGain").textContent = result.gain == null ? "—" : money(result.gain);
+    $("realGain").className = "priv-money " + (result.gain > 0 ? "good" : result.gain < 0 ? "bad" : "");
+    $("realHint").textContent = result.estimated
+      ? "Some withdrawals had no saved price, so proceeds use the current ALEO price. This is a record summary, not tax advice."
+      : "Withdrawals use FIFO. Proceeds use the price saved on each withdrawal. This is a record summary, not tax advice.";
+    $("realList").innerHTML = result.sales.length
+      ? result.sales.slice().reverse().map((row) => (
+        '<div class="row"><span>' + ASTTime.formatDate(row.at) + "<br>" + aleo(row.aleo) + " ALEO</span><span>" +
+        (row.gain == null ? "—" : money(row.gain)) + "</span></div>"
+      )).join("")
+      : '<div class="empty">No withdrawals in the log.</div>';
+  }
+
+  async function backfillWithdrawalPrices() {
+    const list = ASTStore.deposits();
+    const missing = list.filter((row) => ASTCalc.isWithdrawal(row) && !(Number(row.price) > 0));
+    if (!missing.length || state.priceBackfill) return;
+    state.priceBackfill = true;
+    try {
+      const times = missing.map((row) => new Date(row.at).getTime()).filter((t) => t > 0);
+      if (!times.length) return;
+      const prices = await ASTApi.dailyPrices(Math.min.apply(null, times), Math.max.apply(null, times));
+      if (!prices.length) return;
+      let changed = false;
+      const next = ASTStore.deposits().map((row) => {
+        if (!ASTCalc.isWithdrawal(row) || Number(row.price) > 0) return row;
+        const price = ASTCalc.priceAt(prices, new Date(row.at).getTime());
+        if (!(price > 0)) return row;
+        changed = true;
+        return { ...row, price };
+      });
+      if (changed) {
+        ASTStore.saveDeposits(next);
+        renderRealized();
+      }
+    } catch (err) {
+      /* Keep the current-price estimate if history cannot be read. */
+    } finally {
+      state.priceBackfill = false;
+    }
+  }
+
   function renderLog() {
     const sync = ASTStore.syncState();
     if ($("syncLine")) {
@@ -799,6 +981,8 @@
         ? "Wallet history synced " + ASTTime.formatDateTime(sync.at) + (sync.complete ? "." : ". More history will load on the next refresh.")
         : "";
     }
+    renderRealized();
+    backfillWithdrawalPrices();
     const list = ASTCalc.sortedDeposits(ASTStore.deposits()).slice().reverse();
     if (!list.length) {
       $("depositList").innerHTML = '<div class="empty">No deposits yet.</div>';
@@ -843,6 +1027,38 @@
     $("zkInput").value = s.zkAleo || "";
     $("buyInput").value = s.dailyBuyUsd || 5.5;
     $("autoFetch").checked = s.autoFetchBalance !== false;
+    const privacy = ASTStore.privacy();
+    $("blurToggle").checked = privacy.blur;
+    const alerts = ASTStore.alerts();
+    $("alertBelow").value = alerts.priceBelow || "";
+    $("alertAbove").value = alerts.priceAbove || "";
+    $("alertUnstake").checked = alerts.unstake;
+    $("alertBuy").checked = alerts.missedBuy;
+    $("alertGoal").checked = alerts.goalNear;
+    $("alertMajor").checked = alerts.major;
+    renderWatchLists();
+  }
+
+  function renderWatchLists() {
+    const watch = ASTStore.watch();
+    $("watchAccountList").innerHTML = watch.accounts.length
+      ? watch.accounts.map((handle) => (
+        '<div class="row"><span>@' + escapeHtml(handle) + '</span><button class="btn" type="button" data-drop-account="' + escapeHtml(handle) + '">Remove</button></div>'
+      )).join("")
+      : '<div class="empty">No extra accounts yet. Built-in Aleo accounts are still watched.</div>';
+    $("watchPostList").innerHTML = watch.posts.length
+      ? watch.posts.map((post) => (
+        '<div class="row"><span>@' + escapeHtml(post.handle) + '</span><button class="btn" type="button" data-drop-post="' + escapeHtml(post.id) + '">Remove</button></div>'
+      )).join("")
+      : '<div class="empty">No extra post links yet. The posts you already sent are still included.</div>';
+  }
+
+  function savePrivacyForm() {
+    ASTStore.savePrivacy({
+      blur: $("blurToggle").checked,
+      wallet: true
+    });
+    ASTPrivacy.apply();
   }
 
   function renderAll() {
@@ -869,7 +1085,7 @@
     await loadHistory(state.priceRange);
     const priceSeries = state.history.price.map((p) => ({ t: p.t, y: p.price }));
     ASTCharts.drawLine($("priceChart"), priceSeries, {
-      color: "#2dd4bf",
+      color: "#d7dee6",
       formatY: (v) => "$" + v.toFixed(4)
     });
     $("priceChartSrc").textContent = state.history.source
@@ -888,16 +1104,16 @@
       return { t: p.t, y: p.stack * px };
     });
     ASTCharts.drawLine($("valueChart"), valueSeries, {
-      color: "#60a5fa",
-      fill: "rgba(96, 165, 250, 0.12)",
+      color: "#8fb4c9",
+      fill: "rgba(143, 180, 201, 0.12)",
       formatY: (v) => "$" + v.toFixed(0)
     });
 
     const first = deposits.length ? new Date(ASTCalc.sortedDeposits(deposits)[0].at).getTime() : to - 30 * 86400000;
     const growth = ASTCalc.stackHistory(deposits, stack, apr, first, to).map((p) => ({ t: p.t, y: p.stack }));
     ASTCharts.drawLine($("growthChart"), growth, {
-      color: "#a78bfa",
-      fill: "rgba(167, 139, 250, 0.12)",
+      color: "#c4b59a",
+      fill: "rgba(196, 181, 154, 0.12)",
       formatY: (v) => aleo(v, v >= 1000 ? 0 : 2)
     });
   }
@@ -943,7 +1159,7 @@
           at: event.at,
           aleo: event.aleo,
           usdCost: event.kind === "withdrawal" ? 0 : keepCost ? prev.usdCost : event.aleo * price,
-          price: event.kind === "withdrawal" ? 0 : keepCost && prev.price ? prev.price : price,
+          price: event.kind === "withdrawal" ? (prev.price || price) : keepCost && prev.price ? prev.price : price,
           note: prev.note || (event.kind === "withdrawal"
             ? "ZKWorkPool withdrawal from the public explorer."
             : "ZKWorkPool deposit from the public explorer. USD cost is estimated from the ALEO price at that time.")
@@ -960,7 +1176,7 @@
         at: event.at,
         aleo: event.aleo,
         usdCost: event.kind === "withdrawal" ? 0 : event.aleo * price,
-        price: event.kind === "withdrawal" ? 0 : price,
+        price: price,
         oneTime: false,
         note: event.kind === "withdrawal"
           ? "ZKWorkPool withdrawal from the public explorer."
@@ -1263,12 +1479,28 @@
       if (e.target.closest("#openRadarBtn")) return;
       setScreen("radar");
     });
+    function applyNewsFilter(filter) {
+      state.newsFilter = filter;
+      $("newsFilter").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.filter === filter));
+      renderRadar();
+    }
     $("newsFilter").addEventListener("click", (e) => {
       const btn = e.target.closest("button");
       if (!btn) return;
-      state.newsFilter = btn.dataset.filter;
-      $("newsFilter").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
-      renderRadar();
+      applyNewsFilter(btn.dataset.filter);
+    });
+    $("watchMetrics").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-filter]");
+      if (!btn) return;
+      applyNewsFilter(btn.dataset.filter);
+    });
+    $("watchFeature").addEventListener("click", () => {
+      const url = $("watchFeature").dataset.news;
+      if (/^https?:\/\//i.test(url)) window.open(url, "_blank", "noopener");
+    });
+    $("scanWatchBtn").addEventListener("click", () => {
+      buzz();
+      loadNews(true);
     });
     $("newsList").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-news]");
@@ -1342,6 +1574,92 @@
       ASTStore.saveBaseline(null);
       renderHome();
     });
+    $("privacyBtn").addEventListener("click", () => {
+      $("blurToggle").checked = ASTStore.privacy().blur;
+    });
+    $("blurToggle").addEventListener("change", savePrivacyForm);
+    $("savePinBtn").addEventListener("click", async () => {
+      try {
+        await ASTPrivacy.setPin($("pinInput").value);
+        $("pinInput").value = "";
+        $("privacyMsg").textContent = "PIN saved on this device.";
+      } catch (err) {
+        $("privacyMsg").textContent = "Use 4 to 8 digits for the PIN.";
+      }
+    });
+    $("clearPinBtn").addEventListener("click", () => {
+      ASTPrivacy.clearPin();
+      $("pinInput").value = "";
+      $("privacyMsg").textContent = "PIN removed.";
+    });
+    $("saveAlertsBtn").addEventListener("click", () => {
+      ASTStore.saveAlerts({
+        notify: ASTStore.alerts().notify,
+        priceBelow: Number($("alertBelow").value) || 0,
+        priceAbove: Number($("alertAbove").value) || 0,
+        unstake: $("alertUnstake").checked,
+        missedBuy: $("alertBuy").checked,
+        goalNear: $("alertGoal").checked,
+        major: $("alertMajor").checked
+      });
+      $("alertMsg").textContent = "Alerts saved on this device.";
+      renderHome();
+    });
+    $("notifyBtn").addEventListener("click", async () => {
+      if (!("Notification" in window)) {
+        $("alertMsg").textContent = "This browser cannot show notifications.";
+        return;
+      }
+      const permission = await Notification.requestPermission();
+      ASTStore.saveAlerts({ ...ASTStore.alerts(), notify: permission === "granted" });
+      $("alertMsg").textContent = permission === "granted"
+        ? "Notifications are allowed. Alerts are checked while the app is open."
+        : "Notifications were not allowed. In-app alerts still work.";
+    });
+    $("addWatchAccountBtn").addEventListener("click", () => {
+      const handle = ASTStore.cleanHandle($("watchAccountInput").value);
+      if (!handle) {
+        $("watchMsg").textContent = "Enter an X account name or profile link.";
+        return;
+      }
+      const watch = ASTStore.watch();
+      if (watch.accounts.indexOf(handle) === -1) watch.accounts.push(handle);
+      ASTStore.saveWatch(watch);
+      $("watchAccountInput").value = "";
+      $("watchMsg").textContent = "Account saved. Refresh the radar to read its public posts.";
+      renderWatchLists();
+      loadNews(true);
+    });
+    $("addWatchPostBtn").addEventListener("click", () => {
+      const post = ASTStore.parsePost($("watchPostInput").value);
+      if (!post) {
+        $("watchMsg").textContent = "Paste a full X post link.";
+        return;
+      }
+      const watch = ASTStore.watch();
+      watch.posts.push(post);
+      ASTStore.saveWatch(watch);
+      $("watchPostInput").value = "";
+      $("watchMsg").textContent = "Post saved. Refresh the radar to read it.";
+      renderWatchLists();
+      loadNews(true);
+    });
+    $("watchAccountList").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-drop-account]");
+      if (!btn) return;
+      const watch = ASTStore.watch();
+      watch.accounts = watch.accounts.filter((handle) => handle !== btn.dataset.dropAccount);
+      ASTStore.saveWatch(watch);
+      renderWatchLists();
+    });
+    $("watchPostList").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-drop-post]");
+      if (!btn) return;
+      const watch = ASTStore.watch();
+      watch.posts = watch.posts.filter((post) => post.id !== btn.dataset.dropPost);
+      ASTStore.saveWatch(watch);
+      renderWatchLists();
+    });
     $("backupBtn").addEventListener("click", () => {
       const blob = new Blob([JSON.stringify(ASTStore.exportBackup(), null, 2)], { type: "application/json" });
       const a = document.createElement("a");
@@ -1349,7 +1667,9 @@
       a.download = "aleo-stack-backup.json";
       a.click();
       URL.revokeObjectURL(a.href);
+      ASTStore.saveBackupMeta({ at: new Date().toISOString() });
       $("backupMsg").textContent = "Backup downloaded at " + ASTTime.formatDateTime(new Date()) + ". Keep the file private.";
+      renderBackupBanner();
     });
     $("restoreBackup").addEventListener("change", (e) => {
       const file = e.target.files && e.target.files[0];
@@ -1363,6 +1683,7 @@
           fillSettings();
           state.market = ASTStore.market();
           $("backupMsg").textContent = "Backup restored at " + ASTTime.formatDateTime(new Date()) + ".";
+          ASTPrivacy.apply();
           renderAll();
           refresh(false);
         } catch (err) {
@@ -1389,7 +1710,7 @@
     window.addEventListener("resize", () => {
       if (state.screen === "charts") renderCharts();
       if (state.screen === "home" && state.spark.length > 1) ASTCharts.drawSpark($("sparkChart"), state.spark);
-      if (state.screen === "radar") drawRadar();
+      if (state.screen === "radar") renderRadar();
     });
     window.addEventListener("online", () => refresh(false));
     window.addEventListener("offline", () => renderHome());

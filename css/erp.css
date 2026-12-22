@@ -1,0 +1,66 @@
+.erp-app { padding-bottom: 28px; }
+
+.erp-app .topbar .btn {
+  text-decoration: none;
+  align-self: flex-start;
+}
+
+.erp-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.erp-tabs button {
+  border: 1px solid var(--line);
+  background: var(--bg-soft);
+  border-radius: 8px;
+  padding: 8px 4px;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.erp-tabs button.active {
+  color: #101318;
+  border-color: var(--text);
+  background: var(--text);
+}
+.erp-view.active { animation: rise 0.28s ease both; }
+
+.erp-view { display: none; }
+.erp-view.active { display: block; }
+
+.brief-line, .exception, .ledger-row, .lot-row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+
+.brief-line:last-child, .exception:last-child, .ledger-row:last-child, .lot-row:last-child {
+  border-bottom: 0;
+}
+
+.exception.warn { color: var(--warn); }
+.exception.bad { color: var(--bad); }
+.exception.good { color: var(--good); }
+
+.ledger-row, .lot-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ledger-row span:last-child, .lot-row span:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.news-mini {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.88rem;
+}
+.news-mini:last-child { border-bottom: 0; }
+.news-mini a { color: var(--accent); text-decoration: none; }

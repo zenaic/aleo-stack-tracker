@@ -13,12 +13,12 @@
     const pad = { l: 46, r: 10, t: 12, b: 28 };
     const w = cssW - pad.l - pad.r;
     const h = cssH - pad.t - pad.b;
-    ctx.fillStyle = "#0c141c";
+    ctx.fillStyle = "#12151a";
     ctx.fillRect(0, 0, cssW, cssH);
 
     if (!series || series.length < 2) {
-      ctx.fillStyle = "#8b9bb0";
-      ctx.font = "13px Segoe UI, sans-serif";
+    ctx.fillStyle = "#9aa3ad";
+    ctx.font = "13px Segoe UI, sans-serif";
       ctx.fillText("Not enough data yet", pad.l, cssH / 2);
       return;
     }
@@ -40,7 +40,7 @@
     const xOf = (t) => pad.l + ((t - minX) / (maxX - minX || 1)) * w;
     const yOf = (v) => pad.t + (1 - (v - minY) / (maxY - minY || 1)) * h;
 
-    ctx.strokeStyle = "#243140";
+    ctx.strokeStyle = "#2a3038";
     ctx.lineWidth = 1;
     for (let i = 0; i < 4; i += 1) {
       const y = pad.t + (h * i) / 3;
@@ -49,7 +49,7 @@
       ctx.lineTo(pad.l + w, y);
       ctx.stroke();
       const val = maxY - ((maxY - minY) * i) / 3;
-      ctx.fillStyle = "#8b9bb0";
+      ctx.fillStyle = "#9aa3ad";
       ctx.font = "11px Segoe UI, sans-serif";
       ctx.fillText(options.formatY(val), 4, y + 4);
     }
@@ -111,7 +111,7 @@
     const xOf = (i) => (i / (series.length - 1)) * cssW;
     const yOf = (v) => 6 + (1 - (v - minY) / (maxY - minY)) * (cssH - 12);
     const up = ys[ys.length - 1] >= ys[0];
-    const color = up ? "#3ee0c5" : "#fb7185";
+    const color = up ? "#d7dee6" : "#e08b8b";
 
     ctx.beginPath();
     series.forEach((p, i) => {
@@ -127,8 +127,8 @@
     ctx.lineTo(0, cssH);
     ctx.closePath();
     const fill = ctx.createLinearGradient(0, 0, 0, cssH);
-    fill.addColorStop(0, up ? "rgba(62, 224, 197, 0.28)" : "rgba(251, 113, 133, 0.28)");
-    fill.addColorStop(1, "rgba(7, 16, 22, 0)");
+    fill.addColorStop(0, up ? "rgba(215, 222, 230, 0.18)" : "rgba(224, 139, 139, 0.18)");
+    fill.addColorStop(1, "rgba(18, 21, 26, 0)");
     ctx.fillStyle = fill;
     ctx.fill();
   }

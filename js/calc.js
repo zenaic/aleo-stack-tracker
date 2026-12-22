@@ -85,6 +85,52 @@
     };
   }
 
+  function fifoRealized(deposits, fallbackPrice) {
+    const lots = [];
+    const sales = [];
+    sortedDeposits(deposits).forEach((event) => {
+      if (isWithdrawal(event)) {
+        let left = num(event.aleo);
+        let cost = 0;
+        let taken = 0;
+        while (left > 1e-9 && lots.length) {
+          const lot = lots[0];
+          const take = Math.min(lot.aleo, left);
+          const takeCost = lot.aleo > 0 ? lot.cost * (take / lot.aleo) : 0;
+          lot.aleo -= take;
+          lot.cost -= takeCost;
+          left -= take;
+          taken += take;
+          cost += takeCost;
+          if (lot.aleo <= 1e-8) lots.shift();
+        }
+        const price = num(event.price) > 0 ? num(event.price) : num(fallbackPrice);
+        const proceeds = price > 0 ? taken * price : null;
+        sales.push({
+          at: event.at,
+          aleo: taken,
+          cost,
+          price: price > 0 ? price : null,
+          proceeds,
+          gain: proceeds == null ? null : proceeds - cost,
+          estimated: !(num(event.price) > 0)
+        });
+        return;
+      }
+      lots.push({ aleo: num(event.aleo), cost: num(event.usdCost) });
+    });
+    const proceeds = sales.reduce((sum, row) => sum + (row.proceeds || 0), 0);
+    const cost = sales.reduce((sum, row) => sum + row.cost, 0);
+    const known = sales.filter((row) => row.gain != null);
+    return {
+      sales,
+      proceeds,
+      cost,
+      gain: known.length ? known.reduce((sum, row) => sum + row.gain, 0) : null,
+      estimated: sales.some((row) => row.estimated)
+    };
+  }
+
   function dailyRewardAleo(stack, aprPct) {
     return Math.max(0, stack) * (Math.max(0, aprPct) / 100) / 365;
   }
@@ -214,6 +260,7 @@
   global.ASTCalc = {
     GOALS,
     fifoBasis,
+    fifoRealized,
     isWithdrawal,
     dailyRewardAleo,
     dailyBuyAleo,

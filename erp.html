@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0d10" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="ALEO ERP" />
+  <title>ALEO ERP Intelligence</title>
+  <link rel="stylesheet" href="css/app.css" />
+  <link rel="stylesheet" href="css/erp.css" />
+</head>
+<body>
+  <div class="app erp-app">
+    <header class="topbar">
+      <div class="brand">
+        <h1>ALEO ERP Intelligence</h1>
+        <p id="erpUpdated">Reading records on this device…</p>
+        <p class="hint">Personal operating view. The stack tracker stays separate.</p>
+      </div>
+      <div class="top-actions">
+        <button class="icon-round" id="privacyBtn" type="button" data-privacy-toggle aria-pressed="false" aria-label="Blur wallet address">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z"/>
+            <circle cx="12" cy="12" r="2.4"/>
+          </svg>
+        </button>
+        <a class="btn" href="./index.html">Tracker</a>
+      </div>
+    </header>
+
+    <nav class="erp-tabs" id="erpTabs">
+      <button data-view="command" class="active">Command</button>
+      <button data-view="ledger">Ledger</button>
+      <button data-view="lots">Lots</button>
+      <button data-view="ops">Ops</button>
+      <button data-view="report">Report</button>
+    </nav>
+
+    <section class="erp-view active" id="view-command">
+      <article class="card">
+        <h2>Daily briefing</h2>
+        <div id="briefing" class="priv-amount"></div>
+      </article>
+      <article class="card">
+        <h2>Exceptions</h2>
+        <div id="exceptions"></div>
+      </article>
+      <article class="card">
+        <h2>Aleo tweets</h2>
+        <p class="hint">Public posts that talk about Aleo, plus major posts that can affect it. Same scan as the tracker watch.</p>
+        <div id="erpTweets"></div>
+      </article>
+      <article class="card">
+        <h2>Major for ALEO</h2>
+        <div id="erpMajor"></div>
+      </article>
+      <article class="card">
+        <h2>Position</h2>
+        <div class="grid-2">
+          <div class="stat"><div class="label">Staked ALEO</div><div class="value priv-amount" id="erpStack">—</div></div>
+          <div class="stat"><div class="label">Value</div><div class="value priv-money" id="erpValue">—</div></div>
+          <div class="stat"><div class="label">Total cost</div><div class="value priv-money" id="erpCost">—</div></div>
+          <div class="stat"><div class="label">Average cost</div><div class="value priv-money" id="erpAvg">—</div></div>
+        </div>
+        <p class="hint priv-amount" id="rewardNote"></p>
+      </article>
+    </section>
+
+    <section class="erp-view" id="view-ledger">
+      <article class="card">
+        <h2>Ledger</h2>
+        <p class="hint">Deposits and withdrawals from the tracker log, oldest first. The running balance is deposited ALEO before staking rewards.</p>
+        <div id="ledgerList" class="priv-log"></div>
+      </article>
+    </section>
+
+    <section class="erp-view" id="view-lots">
+      <article class="card">
+        <h2>Open lots</h2>
+        <p class="hint">FIFO lots still supporting the staked stack. Staking rewards are a separate $0 lot.</p>
+        <div id="lotList" class="priv-log"></div>
+      </article>
+    </section>
+
+    <section class="erp-view" id="view-ops">
+      <article class="card">
+        <h2>Operations</h2>
+        <div class="row"><span>Wallet on this device</span><span id="opsWallet">—</span></div>
+        <div class="row"><span>Public ALEO</span><span class="priv-amount" id="opsPublic">—</span></div>
+        <div class="row"><span>Unstaking</span><span class="priv-amount" id="opsUnstake">—</span></div>
+        <div class="row"><span>Last stake</span><span class="priv-amount" id="opsStake">—</span></div>
+        <div class="row"><span>Daily buy</span><span id="opsBuy">—</span></div>
+        <div class="row"><span>Buy status</span><span id="opsBuyStatus">—</span></div>
+        <div class="row"><span>ZKWorkPool APR</span><span id="opsApr">—</span></div>
+        <div class="row"><span>Reward / day</span><span class="priv-amount" id="opsReward">—</span></div>
+        <div class="row"><span>Next goal</span><span class="priv-amount" id="opsGoal">—</span></div>
+        <div class="row"><span>Realized result</span><span class="priv-money" id="opsRealized">—</span></div>
+      </article>
+      <article class="card">
+        <h2>News that mentions ALEO</h2>
+        <div id="erpNews"></div>
+      </article>
+    </section>
+
+    <section class="erp-view" id="view-report">
+      <article class="card">
+        <h2>Weekly report</h2>
+        <div id="weeklyReport" class="priv-amount"></div>
+        <div class="actions">
+          <button class="btn primary" id="exportReportBtn">Download report</button>
+        </div>
+        <p class="hint">Projections in this report are speculative entertainment, not financial advice.</p>
+      </article>
+    </section>
+  </div>
+
+  <div class="lock" id="lockScreen" hidden>
+    <form class="lock-card" id="lockForm">
+      <h2>ALEO ERP Intelligence</h2>
+      <p class="hint">Enter the PIN saved on this device.</p>
+      <label for="lockPin">PIN</label>
+      <input id="lockPin" inputmode="numeric" autocomplete="off" maxlength="8" />
+      <button class="btn primary block" type="submit">Unlock</button>
+      <p class="hint" id="lockMsg"></p>
+    </form>
+  </div>
+
+  <script src="js/time.js"></script>
+  <script src="js/store.js"></script>
+  <script src="js/privacy.js"></script>
+  <script src="js/calc.js"></script>
+  <script src="js/api.js"></script>
+  <script src="js/news.js"></script>
+  <script src="js/erp.js"></script>
+</body>
+</html>
