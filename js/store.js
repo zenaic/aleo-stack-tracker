@@ -33,11 +33,21 @@
     localStorage.setItem(key, JSON.stringify(value));
   }
 
+  // Older saves kept a zkALEO balance. Carry it over as ALEO until the bonded balance is read.
+  function stakedFrom(saved) {
+    if (saved.stakedAleo != null) return Math.max(0, Number(saved.stakedAleo) || 0);
+    const zk = Number(saved.zkAleo) || 0;
+    if (!(zk > 0)) return 0;
+    const old = read(KEYS.market, null) || {};
+    const rate = Number(old.rate) || Number(old.legacyRate) || 1;
+    return Math.round(zk * rate * 1e6) / 1e6;
+  }
+
   function settings() {
-    const saved = read(KEYS.settings, {});
+    const saved = read(KEYS.settings, {}) || {};
     return {
       wallet: typeof saved.wallet === "string" ? saved.wallet : "",
-      zkAleo: Number.isFinite(Number(saved.zkAleo)) ? Number(saved.zkAleo) : 0,
+      stakedAleo: stakedFrom(saved),
       dailyBuyUsd: Number.isFinite(Number(saved.dailyBuyUsd)) ? Number(saved.dailyBuyUsd) : 5.5,
       autoFetchBalance: saved.autoFetchBalance !== false
     };
@@ -46,7 +56,7 @@
   function saveSettings(next) {
     write(KEYS.settings, {
       wallet: String(next.wallet || "").trim(),
-      zkAleo: Number(next.zkAleo) || 0,
+      stakedAleo: stakedFrom(next),
       dailyBuyUsd: Number(next.dailyBuyUsd) || 5.5,
       autoFetchBalance: next.autoFetchBalance !== false
     });
@@ -75,7 +85,15 @@
   }
 
   function market() {
-    return read(KEYS.market, null);
+    const saved = read(KEYS.market, null);
+    if (!saved || saved.staking === "native") return saved;
+    const kept = { staking: "native", legacyRate: Number(saved.rate) || null };
+    ["updatedAt", "offline", "coinbase", "kraken", "usedSource", "price", "marketCap", "circulating",
+      "change30d", "change24h", "dayHigh", "dayLow", "walletAleo", "blockHeight", "usdcx"].forEach((key) => {
+      if (saved[key] != null) kept[key] = saved[key];
+    });
+    kept.errors = [];
+    return kept;
   }
 
   function saveMarket(snapshot) {
@@ -222,7 +240,7 @@
   function exportBackup() {
     return {
       app: "aleo-stack-tracker",
-      version: 2,
+      version: 3,
       exportedAt: new Date().toISOString(),
       settings: settings(),
       deposits: deposits(),
@@ -259,6 +277,16 @@
     if (data.buys) saveBuyLog(data.buys);
     return data;
   }
+
+  function migrate() {
+    try {
+      const saved = read(KEYS.settings, null);
+      if (saved && saved.stakedAleo == null) saveSettings(saved);
+    } catch (err) {
+      /* Storage may be unavailable. */
+    }
+  }
+  migrate();
 
   function uid() {
     return "d" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);

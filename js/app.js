@@ -50,9 +50,11 @@
 
   function currentStack() {
     const s = ASTStore.settings();
-    const rate = state.market && state.market.rate ? state.market.rate : 0;
-    const zk = Number(s.zkAleo) || 0;
-    return { settings: s, rate, zk, aleo: rate > 0 ? zk * rate : 0 };
+    return { settings: s, aleo: Number(s.stakedAleo) || 0 };
+  }
+
+  function pct(n) {
+    return Number.isFinite(n) ? n.toFixed(2) + "%" : "—";
   }
 
   function reducedMotion() {
@@ -364,7 +366,7 @@
       if (manual) showToast(state.news.items.length + " Aleo items on the watch");
       const { aleo: stack } = currentStack();
       const price = state.market && state.market.price ? state.market.price : 0;
-      checkAlerts({ stack, price, market: state.market || {}, buy: dailyBuyState(ASTStore.deposits()) });
+      checkAlerts({ stack, price, market: state.market || {}, buy: dailyBuyState(ASTCalc.ledger(ASTStore.deposits())) });
     } catch (err) {
       state.scanning = false;
       if (state.screen === "radar") renderRadar();
@@ -376,24 +378,31 @@
   }
 
   function renderHome() {
-    const { settings, rate, zk, aleo: stack } = currentStack();
+    const { settings, aleo: stack } = currentStack();
     const market = state.market || {};
     const price = market.price;
     const value = price > 0 ? stack * price : NaN;
-    const deposits = ASTStore.deposits();
+    const deposits = ASTCalc.ledger(ASTStore.deposits());
     const basis = ASTCalc.fifoBasis(deposits, stack);
     const pnl = Number.isFinite(value) ? value - basis.totalCost : NaN;
     const pnlPct = basis.totalCost > 0 && Number.isFinite(pnl) ? (pnl / basis.totalCost) * 100 : NaN;
 
-    $("setupBanner").hidden = zk > 0;
+    const fee = Number.isFinite(market.commission) ? market.commission + "%" : "—";
+    $("setupBanner").hidden = stack > 0;
+    $("setupBanner").textContent = settings.wallet && market.bondedAleo === 0
+      ? "This wallet has no ALEO bonded through native staking."
+      : "Add your wallet address or bonded ALEO in Settings to start tracking. Your data stays on this device.";
     paintHero(stack, value);
     renderHeroExtras(stack, value, price, market);
-    $("zkBal").textContent = zk > 0 ? aleo(zk, 6) : "—";
-    $("exRate").textContent = rate > 0 ? rate.toFixed(6) + " ALEO" : "—";
-    $("stackHint").textContent =
-      zk > 0 && rate > 0
-        ? aleo(zk, 6) + " zkALEO × " + rate.toFixed(6) + " = " + aleo(stack) + " ALEO"
-        : "ALEO = zkALEO × exchange rate";
+    $("heroApr").textContent = pct(market.apr);
+    $("heroFee").textContent = fee;
+    $("stackHint").textContent = market.validator
+      ? market.validator === settings.wallet
+        ? "Bonded natively as a validator"
+        : "Bonded natively with validator " + ASTCalc.shortAddress(market.validator)
+      : stack > 0 && (!settings.autoFetchBalance || !settings.wallet)
+        ? "Bonded ALEO entered in Settings"
+        : "ALEO bonded through native staking";
 
     $("totalCost").textContent = deposits.some((d) => !ASTCalc.isWithdrawal(d)) ? money(basis.totalCost) : "—";
     $("avgCost").textContent = cents(basis.avgCost);
@@ -421,8 +430,8 @@
         ? "good"
         : "bad"
       : "";
-    $("apr").textContent = Number.isFinite(market.apr) ? market.apr.toFixed(2) + "%" : "—";
-    $("apy").textContent = Number.isFinite(market.apy) ? market.apy.toFixed(2) + "%" : "—";
+    $("apr").textContent = pct(market.grossApr);
+    $("apy").textContent = pct(ASTApi.apyFromApr(market.grossApr));
     $("usdcx").textContent = Number.isFinite(market.usdcx) ? money(market.usdcx, 0) : "—";
     $("breakEven").textContent = basis.avgCost > 0 ? money(basis.avgCost, 6) : "—";
     $("chg24").textContent = Number.isFinite(market.change24h) ? market.change24h.toFixed(2) + "%" : "—";
@@ -441,11 +450,11 @@
     $("holdTotal").textContent = totalAleo > 0 ? aleo(totalAleo) + " ALEO" : "—";
     $("holdValue").textContent = totalAleo > 0 && Number.isFinite(totalValue) ? money(totalValue) : "—";
     if (!settings.wallet) {
-      $("holdHint").textContent = "Add a wallet address to read public ALEO and any ZKWorkPool unstake.";
+      $("holdHint").textContent = "Add a wallet address to read public ALEO and any unbonding ALEO.";
     } else if (unstakingAleo > 0 && market.unstakeHeight) {
       $("holdHint").textContent = unstakeHint(market);
     } else {
-      $("holdHint").textContent = "Total adds staked ALEO, public wallet ALEO, and anything still unstaking.";
+      $("holdHint").textContent = "Total adds bonded ALEO, public wallet ALEO, and anything still unbonding.";
     }
     $("holdUnstake").textContent =
       unstakingAleo == null
@@ -459,7 +468,11 @@
     $("rewDayUsd").textContent = dailyReward > 0 && price > 0 ? money(dailyReward * price) : "—";
     $("rew30").textContent = dailyReward > 0 ? aleo(dailyReward * 30) + " ALEO" : "—";
     $("rewYear").textContent = dailyReward > 0 ? aleo(dailyReward * 365) + " ALEO" : "—";
-    $("apyHome").textContent = Number.isFinite(market.apy) ? market.apy.toFixed(2) + "%" : "—";
+    $("aprHome").textContent = pct(market.apr);
+    $("apyHome").textContent = pct(market.apy);
+    $("rewHint").textContent = ASTCalc.stakeIssue(market) || (Number.isFinite(market.commission)
+      ? "Estimates use the " + pct(market.grossApr) + " network APR measured over the last day, minus your validator’s " + fee + " commission."
+      : "Estimates use the network staking APR measured over the last day, before any validator commission.");
 
     const buyUsd = settings.dailyBuyUsd || 5.5;
     const buyAleo = ASTCalc.dailyBuyAleo(buyUsd, price || 0);
@@ -494,22 +507,7 @@
       $("baseValue").className = "";
     }
 
-    $("zkApr").textContent = Number.isFinite(market.apr) ? market.apr.toFixed(2) + "%" : "—";
-    $("zkApy").textContent = Number.isFinite(market.apy) ? market.apy.toFixed(2) + "%" : "—";
-    $("zkStakers").textContent = Number.isFinite(market.stakers) ? compact(market.stakers) : "—";
-    $("zkTvl").textContent = Number.isFinite(market.tvl) ? aleo(market.tvl, 0) + " ALEO" : "—";
-    $("mainApr").textContent = Number.isFinite(market.mainApr) ? market.mainApr.toFixed(2) + "%" : "—";
-    $("mainApy").textContent = Number.isFinite(market.mainApy) ? market.mainApy.toFixed(2) + "%" : "—";
-    $("mainStakers").textContent = Number.isFinite(market.mainStakers) ? compact(market.mainStakers) : "—";
-    $("mainTvl").textContent = Number.isFinite(market.mainTvl) ? aleo(market.mainTvl, 0) + " ALEO" : "—";
-    if (Number.isFinite(market.apr) && Number.isFinite(market.mainApr)) {
-      const edge = market.apr - market.mainApr;
-      $("poolEdge").textContent = (edge >= 0 ? "+" : "") + edge.toFixed(2) + " pts";
-      $("poolEdge").className = edge >= 0 ? "good" : "bad";
-    } else {
-      $("poolEdge").textContent = "—";
-      $("poolEdge").className = "";
-    }
+    renderStaking(market, fee);
 
     renderAttention({
       settings,
@@ -537,6 +535,32 @@
       pill.textContent = "Idle";
       pill.className = "pill";
     }
+  }
+
+  function renderStaking(market, fee) {
+    const list = Array.isArray(market.validators) ? market.validators : [];
+    const share = (stake) => (market.tvl > 0 ? ((stake / market.tvl) * 100).toFixed(1) + "%" : "—");
+    const label = (address) => (address === market.wallet ? "This wallet" : ASTCalc.shortAddress(address));
+    $("valAddr").textContent = market.validator ? label(market.validator) : "—";
+    $("valAddr").title = market.validator && market.validator !== market.wallet ? market.validator : "";
+    const inactive = market.stakeIssue === "inactive";
+    $("valStatus").textContent = inactive ? "Inactive" : market.validatorOpen == null ? "—" : market.validatorOpen ? "Active, open" : "Active, closed to new stakers";
+    $("valStatus").className = inactive ? "bad" : "";
+    $("valFee").textContent = fee;
+    $("valStake").textContent = Number.isFinite(market.validatorStake) ? aleo(market.validatorStake, 0) + " ALEO" : "—";
+    $("valShare").textContent = Number.isFinite(market.validatorStake) ? share(market.validatorStake) : "—";
+    $("valShare").className = market.stakeIssue === "oversized" ? "bad" : "";
+    $("netStake").textContent = Number.isFinite(market.tvl) ? aleo(market.tvl, 0) + " ALEO" : "—";
+    $("netValidators").textContent = list.length ? compact(list.length) : "—";
+    $("netStakers").textContent = Number.isFinite(market.stakers) ? compact(market.stakers) : "—";
+    $("validatorBox").hidden = !list.length;
+    $("validatorList").innerHTML = list.map((v) => {
+      const mine = v.address === market.validator;
+      const net = !Number.isFinite(market.grossApr) ? null : v.stake > market.tvl / 4 ? 0 : market.grossApr * (1 - v.commission / 100);
+      return '<div class="row' + (mine ? " mine" : "") + '"><span>' + escapeHtml(label(v.address)) + (mine ? " · yours" : "") +
+        "<small>" + share(v.stake) + " of stake" + (v.open ? "" : " · closed") + "</small></span><span>" +
+        pct(net) + " APR<small>" + Number(v.commission) + "% commission</small></span></div>";
+    }).join("");
   }
 
   function latestBuySlot(now) {
@@ -603,11 +627,11 @@
     const items = [];
     const market = info.market || {};
     if (info.unstakingAleo > 0 && market.unstakeReady) {
-      items.push({ tone: "warn", text: aleo(info.unstakingAleo) + " ALEO is unstaked and ready to withdraw." });
+      items.push({ tone: "warn", text: aleo(info.unstakingAleo) + " ALEO is unbonded and ready to claim." });
     } else if (info.unstakingAleo > 0) {
       items.push({
         tone: "warn",
-        text: aleo(info.unstakingAleo) + " ALEO is unstaking. " + unstakeShort(market) + "."
+        text: aleo(info.unstakingAleo) + " ALEO is unbonding (" + unstakeShort(market) + ")."
       });
     }
     if (info.walletAleo > 1) {
@@ -618,16 +642,12 @@
       if (hoursSince >= 72) {
         items.push({
           tone: "warn",
-          text: "No ZKWorkPool stake in the last 3 days. Last stake " + ASTTime.formatDateTime(info.buy.lastStake.at) + "."
+          text: "No new stake in the last 3 days. Last stake " + ASTTime.formatDateTime(info.buy.lastStake.at) + "."
         });
       }
     }
-    if (Number.isFinite(market.apr) && Number.isFinite(market.mainApr) && market.apr + 0.25 < market.mainApr) {
-      items.push({
-        tone: "warn",
-        text: "ZKWorkPool APR is " + (market.mainApr - market.apr).toFixed(2) + " points below MainPool."
-      });
-    }
+    const issue = ASTCalc.stakeIssue(market);
+    if (issue) items.unshift({ tone: "warn", text: issue });
     if (info.price > 0 && info.basis.avgCost > 0 && info.price < info.basis.avgCost) {
       items.push({
         tone: "warn",
@@ -799,10 +819,10 @@
 
   function unstakeHint(market) {
     if (market.unstakeReady) {
-      return "Unstaking is ready. Withdraw it in the staking app when you want the ALEO back in the wallet. Unlock block " + market.unstakeHeight + ".";
+      return "Unbonding is done. Claim it in your wallet to receive the ALEO. Unlock block " + market.unstakeHeight + ".";
     }
     const when = market.unstakeEtaAt ? " Estimated ready " + ASTTime.formatDateTime(market.unstakeEtaAt) + "." : "";
-    return "Unstaking unlocks at block " + market.unstakeHeight + (market.blockHeight ? ". Current block " + market.blockHeight + "." : ".") + when + " The time is an estimate from recent block speed.";
+    return "Unbonding unlocks at block " + market.unstakeHeight + (market.blockHeight ? ". Current block " + market.blockHeight + "." : ".") + when + " The time is an estimate from recent block speed.";
   }
 
   function renderBuyWeek(deposits) {
@@ -846,7 +866,7 @@
       const dUsd = Number.isFinite(value) && Number.isFinite(visit.value) ? value - visit.value : NaN;
       lines.push("Stack " + (dAleo >= 0 ? "+" : "") + aleo(dAleo) + " ALEO" + (Number.isFinite(dUsd) ? ", value " + (dUsd >= 0 ? "+" : "") + money(dUsd) : "") + ".");
       const since = new Date(visit.at).getTime();
-      const fresh = ASTStore.deposits().filter((row) => new Date(row.at).getTime() > since);
+      const fresh = ASTCalc.ledger(ASTStore.deposits()).filter((row) => new Date(row.at).getTime() > since);
       const added = fresh.filter((row) => !ASTCalc.isWithdrawal(row));
       const removed = fresh.filter((row) => ASTCalc.isWithdrawal(row));
       if (added.length) lines.push(added.length + " new deposit" + (added.length === 1 ? "" : "s") + " in the log.");
@@ -910,7 +930,7 @@
       noteAlert("above-" + prefs.priceAbove, "ALEO is at or above " + money(prefs.priceAbove, 4) + ".");
     } else clearAlert("above-" + prefs.priceAbove);
     if (prefs.unstake && info.market && info.market.unstakeReady && info.market.unstakingAleo > 0) {
-      noteAlert("unstake-ready", "Unstaking is ready to withdraw.");
+      noteAlert("unstake-ready", "Unbonded ALEO is ready to claim.");
     } else clearAlert("unstake-ready");
     if (prefs.missedBuy && info.buy && info.buy.late) {
       noteAlert("missed-" + ASTTime.toDateInput(new Date()), "The daily buy has not shown up in the log yet.");
@@ -988,27 +1008,38 @@
       $("depositList").innerHTML = '<div class="empty">No deposits yet.</div>';
       return;
     }
+    const moved = ASTCalc.movedAmounts(list);
     $("depositList").innerHTML = list
       .map((d) => {
         const withdrawal = ASTCalc.isWithdrawal(d);
+        const native = d.venue === "native";
+        const carried = moved[d.id] || 0;
+        const net = Math.max(0, Number(d.aleo) - carried);
+        const allMoved = carried > 0 && net < 1e-6;
+        const cost = carried > 0 ? (Number(d.usdCost) || 0) * (net / Number(d.aleo)) : d.usdCost;
+        const verb = withdrawal ? (native ? "Unbonded " : "Withdrew ") : native ? "Bonded " : "";
+        const moveNote = !(carried > 0) ? "" : withdrawal
+          ? aleo(carried) + " ALEO was moved to native staking and keeps its cost basis." + (allMoved ? "" : " The other " + aleo(net) + " ALEO counts as a withdrawal.")
+          : aleo(carried) + " ALEO came from ZKWorkPool and keeps its original cost basis." + (allMoved ? "" : " The other " + aleo(net) + " ALEO counts as a new deposit.");
         return (
           '<div class="deposit"><div class="top"><strong>' +
-          (withdrawal ? "Withdrew " : "") +
+          verb +
           aleo(d.aleo) +
           " ALEO</strong><span>" +
-          (withdrawal ? "Out" : money(d.usdCost)) +
+          (allMoved ? "Moved" : withdrawal ? "Out" : money(cost)) +
           "</span></div><div class=\"tiny\">" +
           ASTTime.formatDateTime(d.at) +
-          (d.price && !withdrawal ? " · " + money(d.price, 6) : "") +
+          (d.price && !withdrawal && !allMoved ? " · " + money(d.price, 6) : "") +
           (d.oneTime && !withdrawal ? ' · <span class="tag">one-time</span>' : "") +
-          (d.source === "chain" ? ' · <span class="tag">wallet</span>' : "") +
+          (d.source === "chain" ? ' · <span class="tag">' + (native ? "native" : "ZKWorkPool") + "</span>" : "") +
           "</div>" +
-          (d.note ? '<div class="hint">' + escapeHtml(d.note) + "</div>" : "") +
+          (moveNote ? '<div class="hint">' + moveNote + "</div>" : "") +
+          (d.note && !(allMoved && !d.costEdited) ? '<div class="hint">' + escapeHtml(d.note) + "</div>" : "") +
+          (allMoved || (withdrawal && carried > 0) ? "</div>" :
           '<div class="actions">' +
           (withdrawal ? "" : '<button class="btn" data-edit="' + d.id + '">Edit</button>') +
-          '<button class="btn danger" data-del="' +
-          d.id +
-          '">Delete</button></div></div>'
+          (carried > 0 ? "" : '<button class="btn danger" data-del="' + d.id + '">Delete</button>') +
+          "</div></div>")
         );
       })
       .join("");
@@ -1024,7 +1055,7 @@
   function fillSettings() {
     const s = ASTStore.settings();
     $("walletInput").value = s.wallet || "";
-    $("zkInput").value = s.zkAleo || "";
+    $("stakedInput").value = s.stakedAleo || "";
     $("buyInput").value = s.dailyBuyUsd || 5.5;
     $("autoFetch").checked = s.autoFetchBalance !== false;
     const privacy = ASTStore.privacy();
@@ -1118,124 +1149,25 @@
     });
   }
 
-  function knownTxIds(wallet) {
-    const known = {};
-    ASTStore.deposits().forEach((row) => {
-      if (row.tx && (!row.wallet || row.wallet === wallet)) known[row.tx] = true;
-    });
-    return known;
-  }
-
-  function matchesChainEvent(row, event) {
-    if (ASTCalc.isWithdrawal(row) !== (event.kind === "withdrawal")) return false;
-    const dt = Math.abs(new Date(row.at).getTime() - new Date(event.at).getTime());
-    if (dt > 20 * 60000) return false;
-    const diff = Math.abs(Number(row.aleo) - event.aleo);
-    return diff <= Math.max(0.05, event.aleo * 0.002);
-  }
-
-  function mergeChainEvents(wallet, events, prices, fallbackPrice) {
-    const current = ASTStore.deposits().filter((row) => !(row.source === "chain" && row.wallet && row.wallet !== wallet));
-    const used = {};
-    const next = current.slice();
-
-    events.forEach((event) => {
-      let index = next.findIndex((row) => row.tx === event.tx);
-      if (index < 0) {
-        index = next.findIndex((row, i) => !used[i] && !row.tx && matchesChainEvent(row, event));
-      }
-      const pricePoint = ASTCalc.priceAt(prices, new Date(event.at).getTime());
-      const price = pricePoint || fallbackPrice || 0;
-      if (index >= 0) {
-        used[index] = true;
-        const prev = next[index];
-        const keepCost = prev.costEdited || (prev.usdCost > 0 && prev.source !== "chain");
-        next[index] = {
-          ...prev,
-          tx: event.tx,
-          wallet,
-          source: prev.source === "chain" || !prev.tx ? "chain" : prev.source,
-          kind: event.kind,
-          at: event.at,
-          aleo: event.aleo,
-          usdCost: event.kind === "withdrawal" ? 0 : keepCost ? prev.usdCost : event.aleo * price,
-          price: event.kind === "withdrawal" ? (prev.price || price) : keepCost && prev.price ? prev.price : price,
-          note: prev.note || (event.kind === "withdrawal"
-            ? "ZKWorkPool withdrawal from the public explorer."
-            : "ZKWorkPool deposit from the public explorer. USD cost is estimated from the ALEO price at that time.")
-        };
-        if (!prev.tx) next[index].source = prev.source || "chain";
-        return;
-      }
-      next.push({
-        id: "tx-" + event.tx,
-        tx: event.tx,
-        wallet,
-        source: "chain",
-        kind: event.kind,
-        at: event.at,
-        aleo: event.aleo,
-        usdCost: event.kind === "withdrawal" ? 0 : event.aleo * price,
-        price: price,
-        oneTime: false,
-        note: event.kind === "withdrawal"
-          ? "ZKWorkPool withdrawal from the public explorer."
-          : "ZKWorkPool deposit from the public explorer. USD cost is estimated from the ALEO price at that time."
-      });
-    });
-
-    return next.filter((row) => {
-      if (row.source === "chain") return true;
-      const opening = String(row.id || "").indexOf("prior") === 0 && /Opening ZKWorkPool/i.test(row.note || "");
-      return !opening;
-    });
-  }
-
   async function syncWalletHistory(full) {
-    const settings = ASTStore.settings();
-    const wallet = settings.wallet;
+    const wallet = ASTStore.settings().wallet;
     if (!/^aleo1[0-9a-z]{58}$/.test(wallet)) return;
-    const sync = ASTStore.syncState();
-    const needFull = full || !sync || sync.wallet !== wallet || !sync.complete;
-    if ($("syncLine")) $("syncLine").textContent = "Reading wallet history from the public explorer…";
-    if ($("settingsMsg") && state.screen === "settings") {
-      $("settingsMsg").textContent = "Reading wallet history from the public explorer…";
-    }
+    const say = (text) => {
+      $("syncLine").textContent = text;
+      if (state.screen === "settings") $("settingsMsg").textContent = text;
+    };
+    say("Reading wallet history from the public explorer…");
     try {
-      const history = await ASTApi.poolHistory(wallet, {
-        full: needFull,
-        knownIds: knownTxIds(wallet),
-        onProgress: function (count) {
-          if ($("syncLine")) $("syncLine").textContent = "Reading wallet history… " + count + " transactions.";
-          if ($("settingsMsg") && state.screen === "settings") {
-            $("settingsMsg").textContent = "Reading wallet history… " + count + " transactions.";
-          }
-        }
+      const result = await ASTSync.syncHistory(wallet, full, function (count) {
+        if (count >= 50) say("Reading wallet history… " + count + " transactions.");
       });
-      const fresh = history.events.filter((event) => !knownTxIds(wallet)[event.tx] || needFull);
-      let prices = [];
-      if (fresh.length) {
-        const times = fresh.map((event) => new Date(event.at).getTime());
-        prices = await ASTApi.dailyPrices(Math.min.apply(null, times), Math.max.apply(null, times));
-      }
-      const fallback = state.market && state.market.price ? state.market.price : 0;
-      const merged = mergeChainEvents(wallet, history.events, prices, fallback);
-      ASTStore.saveDeposits(merged);
-      ASTStore.saveSync({
-        wallet,
-        at: new Date().toISOString(),
-        complete: needFull ? history.complete || history.events.length === 0 : !!(sync && sync.complete)
-      });
-      if ($("settingsMsg") && state.screen === "settings") {
-        $("settingsMsg").textContent =
-          "Wallet history is stored on this device. Pulled " + history.events.length + " ZKWorkPool transactions.";
+      if (state.screen === "settings") {
+        $("settingsMsg").textContent = "Wallet history is stored on this device. " +
+          (result.added ? "Added " + result.added + " staking transaction" + (result.added === 1 ? "." : "s.") : "No new staking transactions.");
       }
       renderAll();
     } catch (err) {
-      if ($("syncLine")) $("syncLine").textContent = "Could not read wallet history. The saved log is unchanged.";
-      if ($("settingsMsg") && state.screen === "settings") {
-        $("settingsMsg").textContent = "Could not read wallet history. The saved log is unchanged.";
-      }
+      say("Could not read wallet history. The saved log is unchanged.");
     }
   }
 
@@ -1249,7 +1181,7 @@
     }
   }
 
-  async function refresh(manual) {
+  async function refresh(manual, fullSync) {
     $("statusPill").textContent = "Updating";
     $("refreshBtn").classList.add("spin");
     const settings = ASTStore.settings();
@@ -1258,9 +1190,11 @@
         wallet: settings.wallet,
         autoFetchBalance: settings.autoFetchBalance
       });
-      if (market.zkBalance != null && settings.autoFetchBalance) {
-        ASTStore.saveSettings({ ...settings, zkAleo: market.zkBalance });
-        $("zkInput").value = market.zkBalance;
+      const current = ASTStore.settings();
+      if (current.wallet !== settings.wallet) return refresh(manual, fullSync);
+      if (market.bondedAleo != null && market.wallet === current.wallet && current.autoFetchBalance) {
+        ASTStore.saveSettings({ ...current, stakedAleo: market.bondedAleo });
+        $("stakedInput").value = market.bondedAleo;
       }
       state.market = market;
       ASTStore.saveMarket(market);
@@ -1272,7 +1206,7 @@
     $("refreshBtn").classList.remove("spin");
     if (manual) showToast(state.market && state.market.price ? "Stack refreshed" : "Could not refresh live data");
     if (manual && state.screen === "charts") renderCharts();
-    if (settings.wallet) await syncWalletHistory(false);
+    if (settings.wallet) await syncWalletHistory(!!fullSync);
     loadSpark();
   }
 
@@ -1282,8 +1216,9 @@
     const now = new Date();
     $("depDate").value = deposit ? ASTTime.toDateInput(deposit.at) : ASTTime.toDateInput(now);
     $("depTime").value = deposit ? ASTTime.toTimeInput(deposit.at) : ASTTime.toTimeInput(now);
-    $("depAleo").value = deposit ? deposit.aleo : "";
-    $("depUsd").value = deposit ? deposit.usdCost : "";
+    const carried = deposit ? ASTCalc.movedAmounts(ASTStore.deposits())[deposit.id] || 0 : 0;
+    $("depAleo").value = deposit ? (carried > 0 ? Math.round((deposit.aleo - carried) * 1e6) / 1e6 : deposit.aleo) : "";
+    $("depUsd").value = deposit ? (carried > 0 ? deposit.usdCost * ((deposit.aleo - carried) / deposit.aleo) : deposit.usdCost) : "";
     $("depPrice").value = deposit && deposit.price ? deposit.price : "";
     $("depNote").value = deposit ? deposit.note || "" : "";
     $("depOneTime").checked = !!(deposit && deposit.oneTime);
@@ -1321,6 +1256,15 @@
     if (state.editingId) {
       const prev = list.find((d) => d.id === state.editingId);
       if (prev) {
+        const carried = ASTCalc.movedAmounts(list)[prev.id] || 0;
+        if (carried > 0) {
+          // The form edits only the new part; storage keeps the full bond.
+          entry.aleo = aleoAmt + carried;
+          entry.usdCost = usd * (entry.aleo / aleoAmt);
+          if (ASTTime.toDateInput(prev.at) === $("depDate").value && ASTTime.toTimeInput(prev.at) === $("depTime").value) entry.at = prev.at;
+        }
+        entry.venue = prev.venue;
+        entry.validator = prev.validator;
         entry.tx = prev.tx;
         entry.source = prev.source;
         entry.wallet = prev.wallet;
@@ -1341,7 +1285,7 @@
   }
 
   function exportCsv() {
-    const rows = [["id", "datetime_ct", "aleo", "usd_cost", "price", "one_time", "note", "kind", "tx"]];
+    const rows = [["id", "datetime_ct", "aleo", "usd_cost", "price", "one_time", "note", "kind", "tx", "venue"]];
     ASTCalc.sortedDeposits(ASTStore.deposits()).forEach((d) => {
       rows.push([
         d.id,
@@ -1352,7 +1296,8 @@
         d.oneTime ? "yes" : "no",
         d.note || "",
         ASTCalc.isWithdrawal(d) ? "withdrawal" : "deposit",
-        d.tx || ""
+        d.tx || "",
+        ASTCalc.venueOf(d)
       ]);
     });
     const csv = rows.map((r) => r.map(csvEscape).join(",")).join("\n");
@@ -1424,7 +1369,8 @@
           oneTime: /^(1|y|yes|true)$/i.test(String(r[idx("one_time", 5)] || "")),
           note: r[idx("note", 6)] || "",
           kind: withdrawal ? "withdrawal" : "deposit",
-          tx: r[idx("tx", 8)] || ""
+          tx: r[idx("tx", 8)] || "",
+          venue: /^(native|zkwork)$/.test(String(r[idx("venue", -1)] || "")) ? r[idx("venue", -1)] : ""
         });
     }
     return next;
@@ -1550,21 +1496,20 @@
       }
       ASTStore.saveSettings({
         wallet,
-        zkAleo: Number($("zkInput").value) || 0,
+        stakedAleo: Number($("stakedInput").value) || 0,
         dailyBuyUsd: Number($("buyInput").value) || 5.5,
         autoFetchBalance: $("autoFetch").checked
       });
       $("settingsMsg").textContent = "Saved on this device at " + ASTTime.formatDateTime(new Date()) + ".";
-      refresh(true).then(() => syncWalletHistory(true));
+      refresh(true, true);
     });
     $("saveBaselineBtn").addEventListener("click", () => {
-      const { zk, aleo: stack } = currentStack();
+      const { aleo: stack } = currentStack();
       const price = state.market && state.market.price ? state.market.price : 0;
       if (!(stack > 0)) return;
       ASTStore.saveBaseline({
         at: new Date().toISOString(),
         stack,
-        zk,
         price,
         value: price > 0 ? stack * price : null
       });
@@ -1698,11 +1643,13 @@
         $("settingsMsg").textContent = "Enter a valid Aleo address first.";
         return;
       }
-      $("settingsMsg").textContent = "Reading public ZKWorkPool balance…";
+      $("settingsMsg").textContent = "Reading bonded ALEO…";
       try {
-        const bal = await ASTApi.zkBalance(wallet);
-        $("zkInput").value = bal.balance;
-        $("settingsMsg").textContent = "Balance read from the public explorer. Save to keep it on this device.";
+        const bal = await ASTApi.bondedState(wallet);
+        $("stakedInput").value = bal.balance;
+        $("settingsMsg").textContent = bal.balance > 0
+          ? "Bonded balance read from the public explorer. Save to keep it on this device."
+          : "This wallet has no ALEO bonded through native staking.";
       } catch (err) {
         $("settingsMsg").textContent = "Could not read the balance. Last saved value is unchanged.";
       }

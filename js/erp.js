@@ -35,16 +35,14 @@
   function snapshot() {
     const settings = ASTStore.settings();
     const market = state.market || {};
-    const rate = market.rate || 0;
-    const zk = Number(settings.zkAleo) || 0;
-    const stack = rate > 0 ? zk * rate : 0;
+    const stack = Number(settings.stakedAleo) || 0;
     const price = market.price || 0;
     const value = price > 0 ? stack * price : NaN;
-    const deposits = ASTStore.deposits();
+    const deposits = ASTCalc.ledger(ASTStore.deposits());
     const basis = ASTCalc.fifoBasis(deposits, stack);
     const remainingAleo = (basis.remainingLots || []).reduce((sum, lot) => sum + lot.aleo, 0);
     const lotAvg = remainingAleo > 0 ? basis.totalCost / remainingAleo : 0;
-    return { settings, market, rate, zk, stack, price, value, deposits, basis, remainingAleo, lotAvg };
+    return { settings, market, stack, price, value, deposits, basis, remainingAleo, lotAvg };
   }
 
   function openLots(deposits, stack) {
@@ -122,10 +120,12 @@
   function exceptions(info) {
     const items = [];
     const market = info.market;
+    const issue = ASTCalc.stakeIssue(market);
+    if (issue) items.push({ tone: "warn", text: issue });
     if (market.unstakingAleo > 0 && market.unstakeReady) {
-      items.push({ tone: "warn", text: aleo(market.unstakingAleo) + " ALEO is ready to withdraw from unstaking." });
+      items.push({ tone: "warn", text: aleo(market.unstakingAleo) + " ALEO is unbonded and ready to claim." });
     } else if (market.unstakingAleo > 0) {
-      items.push({ tone: "warn", text: aleo(market.unstakingAleo) + " ALEO is still unstaking. " + unstakeShort(market) + "." });
+      items.push({ tone: "warn", text: aleo(market.unstakingAleo) + " ALEO is still unbonding (" + unstakeShort(market) + ")." });
     }
     if (market.walletAleo > 1) {
       items.push({ tone: "warn", text: aleo(market.walletAleo) + " ALEO is unstaked in the wallet." });
@@ -147,7 +147,7 @@
   function briefing(info) {
     const lines = [];
     if (!(info.stack > 0)) {
-      lines.push("The tracker has no staked stack yet. Add the zkALEO balance in the tracker, then reopen this view.");
+      lines.push("The tracker has no staked stack yet. Add your wallet address or bonded ALEO in the tracker, then reopen this view.");
       return lines;
     }
     const pnl = Number.isFinite(info.value) ? info.value - info.basis.totalCost : NaN;
@@ -170,8 +170,10 @@
     if (info.market.apr > 0) {
       const daily = ASTCalc.dailyRewardAleo(info.stack, info.market.apr);
       lines.push(
-        "At the current APR, staking is estimated to add about " + aleo(daily, 2) +
-        " ALEO per day. That estimate changes when the pool rate changes."
+        "At " + info.market.apr.toFixed(2) + "% APR" +
+        (Number.isFinite(info.market.commission) ? " after the " + info.market.commission + "% validator commission" : "") +
+        ", native staking is estimated to add about " + aleo(daily, 2) +
+        " ALEO per day. That estimate changes with network rewards and total stake."
       );
     }
     const goal = ASTCalc.GOALS.find((item) => info.stack < item);
@@ -224,7 +226,7 @@
         "Average cost: " + money(info.basis.avgCost, 6) + ". Staking rewards in the stack: " + aleo(info.basis.rewards || 0) + " ALEO.",
         "Seven-day staking estimate at the current APR: " + aleo(reward, 2) + " ALEO.",
         "Withdrawals in the full log: realized result " + (realized.gain == null ? "not available" : money(realized.gain)) + (realized.estimated ? ", with some proceeds estimated from the current price." : "."),
-        "Unstaking: " + (info.market.unstakingAleo > 0 ? unstakeShort(info.market) : "none") + ".",
+        "Unbonding: " + (info.market.unstakingAleo > 0 ? unstakeShort(info.market) : "none") + ".",
         "Daily buy: " + buyStatus(info.deposits) + ".",
         "Speculative entertainment, not financial advice."
       ]
@@ -287,7 +289,10 @@
     $("opsBuyStatus").textContent = buyStatus(info.deposits);
     const realized = ASTCalc.fifoRealized(info.deposits, info.price);
     $("opsRealized").textContent = realized.gain == null ? "—" : money(realized.gain);
-    $("opsApr").textContent = info.market.apr > 0 ? info.market.apr.toFixed(2) + "%" : "—";
+    $("opsValidator").textContent = !info.market.validator ? "—"
+      : info.market.validator === info.settings.wallet ? "This wallet" : ASTCalc.shortAddress(info.market.validator);
+    $("opsFee").textContent = Number.isFinite(info.market.commission) ? info.market.commission + "%" : "—";
+    $("opsApr").textContent = Number.isFinite(info.market.apr) ? info.market.apr.toFixed(2) + "%" : "—";
     $("opsReward").textContent = info.stack > 0 && info.market.apr > 0
       ? aleo(ASTCalc.dailyRewardAleo(info.stack, info.market.apr), 2) + " ALEO"
       : "—";
@@ -330,13 +335,20 @@
         wallet: settings.wallet,
         autoFetchBalance: settings.autoFetchBalance
       });
-      if (market.zkBalance != null && settings.autoFetchBalance) {
-        ASTStore.saveSettings({ ...settings, zkAleo: market.zkBalance });
+      if (market.bondedAleo != null && market.wallet === settings.wallet && settings.autoFetchBalance) {
+        ASTStore.saveSettings({ ...settings, stakedAleo: market.bondedAleo });
       }
       state.market = market;
       ASTStore.saveMarket(market);
     } catch (err) {
       state.market = ASTStore.market();
+    }
+    if (/^aleo1[0-9a-z]{58}$/.test(settings.wallet)) {
+      try {
+        await ASTSync.syncHistory(settings.wallet, false);
+      } catch (err) {
+        /* Keep the saved log. */
+      }
     }
     const cached = ASTNews.cached();
     const fresh = cached && cached.at && Date.now() - new Date(cached.at).getTime() < 15 * 60000;

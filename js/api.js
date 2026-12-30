@@ -54,21 +54,6 @@
     return Number(match[1]) / 1e6;
   }
 
-  function parseState(raw) {
-    const text = typeof raw === "string" ? raw : JSON.stringify(raw);
-    const supply = text.match(/total_supply:\s*([0-9]+)u64/);
-    const reserve = text.match(/total_reserve:\s*([0-9]+)u64/);
-    if (!supply || !reserve) return null;
-    const totalSupply = Number(supply[1]) / 1e6;
-    const totalReserve = Number(reserve[1]) / 1e6;
-    if (!(totalSupply > 0)) return null;
-    return {
-      totalSupply,
-      totalReserve,
-      rate: totalReserve / totalSupply
-    };
-  }
-
   async function coinbaseSpot() {
     const { data, stale } = await getJson("https://api.coinbase.com/v2/prices/ALEO-USD/spot", "coinbase");
     const price = Number(data && data.data && data.data.amount);
@@ -97,36 +82,95 @@
     };
   }
 
-  function poolFromOverview(data, stale) {
-    const d = data && data.data ? data.data : data;
-    const increment = Number(d.last_reward_increment);
-    const staked = Number(d.last_staked_amount);
-    const totalAleo = Number(d.total_aleo_amount) / 1e6;
-    const totalZk = Number(d.total_staleo_amount) / 1e6;
-    const apr = staked > 0 ? (increment / staked) * 365 * 100 : 0;
-    const rate = totalZk > 0 ? totalAleo / totalZk : 0;
-    return {
-      stale,
-      apr,
-      rate,
-      stakers: Number(d.stakers_amount) || 0,
-      tvl: totalAleo,
-      lastStaked: staked / 1e6
-    };
+  const EXPLORER = "https://api.explorer.provable.com/v1/mainnet/";
+  const HISTORY = "https://api.provable.com/v2/mainnet/";
+  const MIN_STAKE = 10000;
+  const DELEGATORS_KEY = "aleo1qgqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqanmpl0";
+  const YEAR_SECONDS = 365 * 86400;
+
+  function creditsUrl(mapping, key) {
+    return EXPLORER + "program/credits.aleo/mapping/" + mapping + "/" + encodeURIComponent(key);
   }
 
-  async function betaOverview() {
-    const { data, stale } = await getJson("https://betastaking.com/zk/api/overview", "beta-zk");
-    const pool = poolFromOverview(data, stale);
-    if (!(pool.apr >= 0) || !(pool.rate >= 0)) throw new Error("ZKWorkPool overview missing");
-    return pool;
+  function parseCommittee(data) {
+    const members = data && data.members;
+    const total = Number(data && data.total_stake) / 1e6;
+    if (!members || !(total > 0)) throw new Error("Committee missing");
+    const validators = Object.keys(members).map((address) => ({
+      address,
+      stake: Number(members[address][0]) / 1e6,
+      open: !!members[address][1],
+      commission: Number(members[address][2]) || 0
+    })).sort((a, b) => b.stake - a.stake);
+    return { total, validators };
   }
 
-  async function mainOverview() {
-    const { data, stale } = await getJson("https://betastaking.com/api/overview", "beta-main");
-    const pool = poolFromOverview(data, stale);
-    if (!(pool.apr > 0)) throw new Error("MainPool overview missing");
-    return pool;
+  async function committee() {
+    const { data, stale } = await getJson(EXPLORER + "committee/latest", "committee");
+    return { ...parseCommittee(data), stale };
+  }
+
+  async function committeeAt(height) {
+    return parseCommittee(await fetchJson(EXPLORER + "committee/" + height));
+  }
+
+  async function delegatorCount() {
+    const { data, stale } = await getText(creditsUrl("metadata", DELEGATORS_KEY), "delegators");
+    const match = String(data).match(/([0-9]+)u32/);
+    if (!match) throw new Error("Delegator count missing");
+    return { count: Number(match[1]), stale };
+  }
+
+  // Validators with no bonds or unbonds in a window all grow at the same rate.
+  function sharedGrowth(before, after) {
+    const start = {};
+    before.validators.forEach((v) => { start[v.address] = v.stake; });
+    const growth = after.validators
+      .filter((v) => start[v.address] > 0)
+      .map((v) => v.stake / start[v.address] - 1)
+      .sort((a, b) => a - b);
+    let best = [];
+    growth.forEach((g, i) => {
+      if (!(g > 0)) return;
+      const group = growth.slice(i).filter((other) => other - g <= g * 0.001);
+      if (group.length > best.length) best = group;
+    });
+    return best.length >= 2 ? best[Math.floor(best.length / 2)] : null;
+  }
+
+  async function networkYield() {
+    const cached = cacheGet("network-yield");
+    if (cached && cached.data && Date.now() - cached.at < 30 * 60000) return { ...cached.data, stale: false };
+    try {
+      const latest = await latestHeight();
+      const end = latest.height - 10;
+      const pair = await Promise.all([committeeAt(end), blockMeta(end)]);
+      for (const span of [43200, 7200, 1800]) {
+        const start = end - span;
+        const earlier = await Promise.all([committeeAt(start), blockMeta(start)]);
+        const seconds = pair[1].timestamp - earlier[1].timestamp;
+        const growth = sharedGrowth(earlier[0], pair[0]);
+        if (!(seconds > 0) || growth == null) continue;
+        const apr = (growth / seconds) * YEAR_SECONDS * 100;
+        if (!(apr > 0) || apr > 200) continue;
+        const data = { apr, blockSeconds: seconds / span };
+        cacheSet("network-yield", data);
+        return { ...data, stale: false };
+      }
+      throw new Error("Staking rate missing");
+    } catch (err) {
+      if (cached && cached.data) return { ...cached.data, stale: true };
+      throw err;
+    }
+  }
+
+  function netApr(grossApr, validator, total, stake, wallet) {
+    const known = Number.isFinite(grossApr);
+    if (!validator) return { apr: 0, issue: "inactive" };
+    if (validator.stake > total / 4) return { apr: 0, issue: "oversized" };
+    if (validator.address === wallet) return { apr: known ? grossApr : null, issue: "" };
+    if (stake < MIN_STAKE) return { apr: 0, issue: "small" };
+    return { apr: known ? grossApr * (1 - validator.commission / 100) : null, issue: "" };
   }
 
   async function coinbaseStats() {
@@ -166,26 +210,20 @@
     return { balance: parseMicro(data), stale };
   }
 
-  async function unstakingState(address) {
-    const url =
-      "https://api.explorer.provable.com/v1/mainnet/program/zkwork_staking.aleo/mapping/unstakings/" +
-      encodeURIComponent(address);
-    const { data, stale } = await getText(url, "unstaking-" + address);
+  async function unbondingState(address) {
+    const { data, stale } = await getText(creditsUrl("unbonding", address), "unbonding-" + address);
     return { ...parseUnstaking(data), stale };
   }
 
   async function latestHeight() {
-    const { data, stale } = await getText("https://api.explorer.provable.com/v1/mainnet/latest/height", "height");
+    const { data, stale } = await getText(EXPLORER + "latest/height", "height");
     const height = Number(String(data).trim());
     if (!(height > 0)) throw new Error("Height missing");
     return { height, stale };
   }
 
   async function blockMeta(height) {
-    const { data } = await getJson(
-      "https://api.explorer.provable.com/v1/mainnet/block/" + encodeURIComponent(height),
-      "block-" + height
-    );
+    const { data } = await getJson(EXPLORER + "block/" + encodeURIComponent(height));
     const meta = data && data.header && data.header.metadata ? data.header.metadata : null;
     const timestamp = Number(meta && meta.timestamp);
     const blockHeight = Number(meta && meta.height);
@@ -193,40 +231,27 @@
     return { height: blockHeight, timestamp };
   }
 
-  async function blockSeconds() {
-    const cached = cacheGet("block-pace");
-    if (cached && Date.now() - cached.at < 10 * 60000 && Number(cached.data) > 0) {
-      return { seconds: Number(cached.data), stale: false };
+  async function bondedState(address) {
+    const { data, stale } = await getText(creditsUrl("bonded", address), "bonded-" + address);
+    const text = String(data == null ? "" : data).replace(/"/g, "").trim();
+    if (!text || text === "null") return { balance: 0, validator: "", stale };
+    const validator = text.match(/validator:\s*(aleo1[0-9a-z]{58})/);
+    const micro = text.match(/microcredits:\s*([0-9]+)u64/);
+    if (!validator || !micro) throw new Error("Bonded balance unreadable");
+    return { balance: Number(micro[1]) / 1e6, validator: validator[1], stale };
+  }
+
+  // Earlier versions cached whole blocks and pool data that nothing reads now.
+  function dropOldCache() {
+    try {
+      Object.keys(localStorage).forEach((key) => {
+        if (/^ast\.api\.(block-|beta-|zk-|unstaking-)/.test(key)) localStorage.removeItem(key);
+      });
+    } catch (err) {
+      /* Storage may be unavailable. */
     }
-    const latest = await latestHeight();
-    const olderHeight = Math.max(1, latest.height - 300);
-    const pair = await Promise.all([blockMeta(latest.height), blockMeta(olderHeight)]);
-    const deltaTime = pair[0].timestamp - pair[1].timestamp;
-    const deltaHeight = pair[0].height - pair[1].height;
-    const seconds = deltaHeight > 0 && deltaTime > 0 ? deltaTime / deltaHeight : 0;
-    if (!(seconds > 0.4) || seconds > 40) throw new Error("Block pace missing");
-    cacheSet("block-pace", seconds);
-    return { seconds, stale: false };
   }
-
-  async function onchainRate() {
-    const { data, stale } = await getText(
-      "https://api.explorer.provable.com/v1/mainnet/program/zkwork_staking.aleo/mapping/state/true",
-      "zk-state"
-    );
-    const parsed = parseState(data);
-    if (!parsed) throw new Error("Pool state missing");
-    return { ...parsed, stale };
-  }
-
-  async function zkBalance(address) {
-    const url =
-      "https://api.explorer.provable.com/v1/mainnet/program/zkwork_staking.aleo/mapping/account/" +
-      encodeURIComponent(address);
-    const { data, stale } = await getText(url, "zk-bal-" + address);
-    if (data == null || data === "null" || data === "") return { balance: 0, stale };
-    return { balance: parseMicro(data), stale };
-  }
+  dropOldCache();
 
   async function usdcxOnAleo() {
     const { data, stale } = await getJson("https://stablecoins.llama.fi/stablecoins", "llama-stables");
@@ -336,83 +361,168 @@
     return out;
   }
 
-  async function poolHistory(address, options) {
-    const known = (options && options.knownIds) || {};
-    const full = !options || options.full !== false;
-    const onProgress = options && options.onProgress;
+  async function fetchJson(url) {
+    let failure = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (res.ok) return await res.json();
+        failure = new Error("HTTP " + res.status);
+        if (res.status < 500 && res.status !== 429) break;
+      } catch (err) {
+        failure = err;
+      }
+    }
+    throw failure;
+  }
+
+  function futureArgs(tr) {
+    const out = (tr.outputs || []).find((o) => /arguments:/.test(String(o.value || "")));
+    const match = out && String(out.value).match(/arguments:\s*\[([^\]]*)\]/);
+    return match ? match[1].split(",").map((part) => part.trim()) : [];
+  }
+
+  function nativeMoves(tx, address) {
+    const moves = [];
+    ((tx && tx.execution && tx.execution.transitions) || []).forEach((tr) => {
+      if (tr.program !== "credits.aleo") return;
+      const args = futureArgs(tr);
+      if (tr.function === "bond_public" && args[0] === address) {
+        moves.push({ kind: "deposit", validator: args[1], aleo: parseMicro(args[3]) });
+      } else if (tr.function === "bond_validator" && args[0] === address) {
+        moves.push({ kind: "deposit", validator: address, aleo: parseMicro(args[2]) });
+      } else if (tr.function === "unbond_public" && args[1] === address) {
+        moves.push({ kind: "withdrawal", validator: "", aleo: parseMicro(args[2]) });
+      }
+    });
+    return moves.filter((move) => move.aleo > 0);
+  }
+
+  async function listHistory(address, filter, accept, opts) {
     const rows = [];
     let cursorBn = null;
     let cursorTid = null;
     let pages = 0;
-    let reachedKnown = false;
-    const maxPages = full ? 40 : 3;
-
+    let complete = false;
+    const maxPages = opts.full ? 40 : 3;
     while (pages < maxPages) {
-      let url =
-        "https://api.provable.com/v2/mainnet/transactions/address/" +
-        encodeURIComponent(address) +
-        "?limit=50&program_id=zkwork_staking.aleo";
+      let url = HISTORY + "transactions/address/" + encodeURIComponent(address) + "?limit=50&" + filter;
       if (cursorBn && cursorTid) {
-        url +=
-          "&cursor_block_number=" +
-          encodeURIComponent(cursorBn) +
-          "&cursor_transition_id=" +
-          encodeURIComponent(cursorTid);
+        url += "&cursor_block_number=" + encodeURIComponent(cursorBn) + "&cursor_transition_id=" + encodeURIComponent(cursorTid);
       }
-      const res = await fetch(url, { cache: "no-store" });
-      if (!res.ok) throw new Error("History HTTP " + res.status);
-      const data = await res.json();
+      const data = await fetchJson(url);
       const txs = Array.isArray(data.transactions) ? data.transactions : [];
       pages += 1;
-      if (!txs.length) break;
+      let reachedKnown = false;
       for (const row of txs) {
         if (row.transaction_status && row.transaction_status !== "Accepted") continue;
-        if (row.function_id !== "stake_public" && row.function_id !== "withdraw") continue;
-        if (!full && known[row.transaction_id]) {
+        if (!accept(row.function_id)) continue;
+        if (!opts.full && opts.known[row.transaction_id]) {
           reachedKnown = true;
           break;
         }
         rows.push(row);
       }
-      if (onProgress) onProgress(rows.length);
+      if (opts.onProgress) opts.onProgress(rows.length);
       if (reachedKnown) break;
-      const nextCursor = data.next_cursor || {};
-      if (!nextCursor.block_number || !nextCursor.transition_id) break;
-      if (String(nextCursor.block_number) === String(cursorBn) && nextCursor.transition_id === cursorTid) break;
-      cursorBn = nextCursor.block_number;
-      cursorTid = nextCursor.transition_id;
-      if (txs.length < 50) break;
+      const next = data.next_cursor || {};
+      if (txs.length < 50 || !next.block_number || !next.transition_id ||
+        (String(next.block_number) === String(cursorBn) && next.transition_id === cursorTid)) {
+        complete = true;
+        break;
+      }
+      cursorBn = next.block_number;
+      cursorTid = next.transition_id;
     }
+    return { rows, complete };
+  }
+
+  // An unbond that would leave under 10,000 ALEO releases the whole position.
+  // The drop in the validator's stake during that block shows what was really released.
+  async function releasedAmount(event, validator) {
+    try {
+      const pair = await Promise.all([committeeAt(event.height - 1), committeeAt(event.height)]);
+      const growth = sharedGrowth(pair[0], pair[1]) || 0;
+      const after = {};
+      pair[1].validators.forEach((v) => { after[v.address] = v.stake; });
+      const drops = pair[0].validators
+        .filter((v) => after[v.address] != null && (!validator || v.address === validator))
+        .map((v) => v.stake * (1 + growth) - after[v.address])
+        .filter((drop) => drop > event.aleo - 20 && drop < event.aleo + MIN_STAKE);
+      if (drops.length !== 1) return event.aleo;
+      return drops[0] > event.aleo + 20 ? Math.round(drops[0] * 1e6) / 1e6 : event.aleo;
+    } catch (err) {
+      return event.aleo;
+    }
+  }
+
+  async function stakingHistory(address, options) {
+    const opts = {
+      known: (options && options.knownIds) || {},
+      full: !options || options.full !== false,
+      onProgress: options && options.onProgress
+    };
+    const priorBonds = (options && options.priorBonds) || [];
+    const streams = [
+      ["program_id=credits.aleo&function_id=bond_public", () => true],
+      ["program_id=credits.aleo&function_id=unbond_public", () => true],
+      ["program_id=zkwork_staking.aleo", (fn) => fn === "stake_public" || fn === "withdraw"]
+    ];
+    if (options && options.isValidator) streams.push(["program_id=credits.aleo&function_id=bond_validator", () => true]);
+    const lists = await Promise.all(streams.map(([filter, accept]) => listHistory(address, filter, accept, opts)));
 
     const unique = [];
     const seen = {};
-    for (const row of rows) {
-      if (seen[row.transaction_id]) continue;
+    lists.forEach((list) => list.rows.forEach((row) => {
+      if (seen[row.transaction_id] || opts.known[row.transaction_id]) return;
       seen[row.transaction_id] = true;
       unique.push(row);
-    }
+    }));
 
+    const skipped = [];
     const detailed = await mapPool(unique, 5, async (row) => {
-      const res = await fetch(
-        "https://api.provable.com/v2/mainnet/transaction/" + encodeURIComponent(row.transaction_id),
-        { cache: "no-store" }
-      );
-      if (!res.ok) throw new Error("Transaction HTTP " + res.status);
-      const tx = await res.json();
-      const kind = row.function_id === "withdraw" ? "withdrawal" : "deposit";
-      const aleo = transitionAmount(tx, "zkwork_staking.aleo", row.function_id);
-      return {
+      const tx = await fetchJson(HISTORY + "transaction/" + encodeURIComponent(row.transaction_id));
+      if (tx && tx.type === "fee") return null;
+      if (!tx || !tx.execution) throw new Error("Transaction missing");
+      const base = {
         tx: row.transaction_id,
         at: new Date(Number(row.block_timestamp) * 1000).toISOString(),
-        kind,
-        aleo
+        height: Number(row.block_number)
       };
+      if (row.function_id === "stake_public" || row.function_id === "withdraw") {
+        return {
+          ...base,
+          venue: "zkwork",
+          kind: row.function_id === "withdraw" ? "withdrawal" : "deposit",
+          aleo: transitionAmount(tx, "zkwork_staking.aleo", row.function_id)
+        };
+      }
+      const moves = nativeMoves(tx, address);
+      if (!moves.length) {
+        skipped.push(row.transaction_id);
+        return null;
+      }
+      const first = moves[0];
+      const aleo = moves.filter((m) => m.kind === first.kind).reduce((sum, m) => sum + m.aleo, 0);
+      return { ...base, venue: "native", kind: first.kind, validator: first.validator, aleo };
+    });
+
+    const events = detailed.filter((event) => event && event.aleo > 0)
+      .sort((a, b) => a.height - b.height);
+    const bonds = priorBonds.concat(events.filter((e) => e.venue === "native" && e.kind === "deposit"))
+      .sort((a, b) => new Date(a.at) - new Date(b.at));
+    const unbonds = events.filter((e) => e.venue === "native" && e.kind === "withdrawal");
+    await mapPool(unbonds, 4, async (event) => {
+      const before = bonds.filter((b) => b.validator && new Date(b.at) <= new Date(event.at));
+      event.validator = before.length ? before[before.length - 1].validator : "";
+      if (event.validator !== address) event.aleo = await releasedAmount(event, event.validator);
     });
 
     return {
-      events: detailed.filter((event) => event.aleo > 0),
-      complete: full && !reachedKnown && pages < maxPages,
-      pages
+      events,
+      skipped,
+      complete: opts.full && lists.every((list) => list.complete)
     };
   }
 
@@ -462,10 +572,29 @@
     }
   }
 
+  function setUnstakeTiming(result) {
+    if (!(result.unstakingAleo > 0)) {
+      result.unstakeReady = false;
+      result.unstakeEtaAt = null;
+      return;
+    }
+    if (!result.unstakeHeight || !result.blockHeight) return;
+    result.unstakeReady = result.blockHeight >= result.unstakeHeight;
+    if (result.unstakeReady) {
+      result.unstakeEtaAt = null;
+    } else if (result.blockSeconds > 0) {
+      const waitMs = (result.unstakeHeight - result.blockHeight) * result.blockSeconds * 1000;
+      result.unstakeEtaAt = new Date(Date.now() + waitMs).toISOString();
+    }
+  }
+
   async function refreshMarket(options) {
     const wallet = (options && options.wallet) || "";
     const autoFetch = !options || options.autoFetchBalance !== false;
+    const hasWallet = /^aleo1[0-9a-z]{58}$/.test(wallet);
     const result = {
+      staking: "native",
+      wallet: hasWallet ? wallet : "",
       updatedAt: new Date().toISOString(),
       offline: false,
       errors: [],
@@ -481,8 +610,13 @@
       dayLow: null,
       apr: null,
       apy: null,
-      rate: null,
-      zkBalance: null,
+      grossApr: null,
+      bondedAleo: null,
+      validator: null,
+      commission: null,
+      validatorOpen: null,
+      validatorStake: null,
+      stakeIssue: "",
       walletAleo: null,
       unstakingAleo: null,
       unstakeHeight: null,
@@ -492,42 +626,48 @@
       blockSeconds: null,
       stakers: null,
       tvl: null,
-      mainApr: null,
-      mainApy: null,
-      mainStakers: null,
-      mainTvl: null,
+      validators: null,
       usdcx: null
     };
 
+    const none = Promise.resolve(null);
     const tasks = await Promise.allSettled([
       coinbaseSpot(),
       krakenSpot(),
       geckoMarkets(),
-      betaOverview(),
-      onchainRate(),
+      committee(),
+      networkYield(),
       usdcxOnAleo(),
       coinbaseStats(),
-      mainOverview()
+      delegatorCount(),
+      hasWallet ? bondedState(wallet) : none,
+      hasWallet ? publicBalance(wallet) : none,
+      hasWallet ? unbondingState(wallet) : none,
+      hasWallet ? latestHeight() : none
     ]);
+    const take = (index, label) => {
+      if (tasks[index].status === "fulfilled") return tasks[index].value;
+      result.errors.push(label);
+      return null;
+    };
 
-    if (tasks[0].status === "fulfilled") result.coinbase = tasks[0].value;
-    else result.errors.push("Coinbase");
-    if (tasks[1].status === "fulfilled") result.kraken = tasks[1].value;
-    else result.errors.push("Kraken");
-    if (tasks[2].status === "fulfilled") {
-      result.marketCap = tasks[2].value.marketCap;
-      result.circulating = tasks[2].value.circulating;
-      result.change30d = tasks[2].value.change30d;
-    } else result.errors.push("CoinGecko");
-    if (tasks[3].status === "fulfilled") {
-      result.apr = tasks[3].value.apr;
-      result.apy = apyFromApr(tasks[3].value.apr);
-      result.rate = tasks[3].value.rate;
-      result.stakers = tasks[3].value.stakers;
-      result.tvl = tasks[3].value.tvl;
-    } else result.errors.push("BetaStaking");
-    if (tasks[4].status === "fulfilled" && tasks[4].value.rate > 0) {
-      result.rate = tasks[4].value.rate;
+    result.coinbase = take(0, "Coinbase");
+    result.kraken = take(1, "Kraken");
+    const gecko = take(2, "CoinGecko");
+    if (gecko) {
+      result.marketCap = gecko.marketCap;
+      result.circulating = gecko.circulating;
+      result.change30d = gecko.change30d;
+    }
+    const network = take(3, "Validators");
+    if (network) {
+      result.tvl = network.total;
+      result.validators = network.validators;
+    }
+    const rate = take(4, "Staking APR");
+    if (rate) {
+      result.grossApr = rate.apr;
+      result.blockSeconds = rate.blockSeconds;
     }
 
     if (result.coinbase && result.coinbase.price) {
@@ -538,91 +678,65 @@
       result.usedSource = "Kraken";
     }
 
-    if (tasks[5].status === "fulfilled") result.usdcx = tasks[5].value.amount;
-    else result.errors.push("DefiLlama");
-    if (tasks[6].status === "fulfilled") {
-      result.change24h = tasks[6].value.change24h;
-      result.dayHigh = tasks[6].value.high;
-      result.dayLow = tasks[6].value.low;
-    } else result.errors.push("24h price");
-    if (tasks[7].status === "fulfilled") {
-      result.mainApr = tasks[7].value.apr;
-      result.mainApy = apyFromApr(tasks[7].value.apr);
-      result.mainStakers = tasks[7].value.stakers;
-      result.mainTvl = tasks[7].value.tvl;
-    } else result.errors.push("MainPool");
-
-    if (wallet && /^aleo1[0-9a-z]{58}$/.test(wallet)) {
-      const holdingTasks = await Promise.allSettled([
-        autoFetch ? zkBalance(wallet) : Promise.resolve(null),
-        publicBalance(wallet),
-        unstakingState(wallet),
-        latestHeight(),
-        unstakingState(wallet).then((state) => (state.aleo > 0 ? blockSeconds() : null)).catch(() => null)
-      ]);
-      if (autoFetch) {
-        if (holdingTasks[0].status === "fulfilled" && holdingTasks[0].value) {
-          result.zkBalance = holdingTasks[0].value.balance;
-        } else result.errors.push("Balance");
-      }
-      if (holdingTasks[1].status === "fulfilled") result.walletAleo = holdingTasks[1].value.balance;
-      else result.errors.push("Wallet balance");
-      if (holdingTasks[2].status === "fulfilled") {
-        result.unstakingAleo = holdingTasks[2].value.aleo;
-        result.unstakeHeight = holdingTasks[2].value.height;
-      } else result.errors.push("Unstaking");
-      if (holdingTasks[3].status === "fulfilled") result.blockHeight = holdingTasks[3].value.height;
-      else result.errors.push("Block height");
-      if (holdingTasks[4] && holdingTasks[4].status === "fulfilled" && holdingTasks[4].value) {
-        result.blockSeconds = holdingTasks[4].value.seconds;
-      }
-      if (result.unstakingAleo > 0 && result.unstakeHeight && result.blockHeight) {
-        result.unstakeReady = result.blockHeight >= result.unstakeHeight;
-        if (!result.unstakeReady && result.blockSeconds > 0) {
-          const waitMs = (result.unstakeHeight - result.blockHeight) * result.blockSeconds * 1000;
-          result.unstakeEtaAt = new Date(Date.now() + waitMs).toISOString();
-        }
-      }
+    const usdcx = take(5, "DefiLlama");
+    if (usdcx) result.usdcx = usdcx.amount;
+    const stats = take(6, "24h price");
+    if (stats) {
+      result.change24h = stats.change24h;
+      result.dayHigh = stats.high;
+      result.dayLow = stats.low;
     }
+    const delegators = take(7, "Delegators");
+    if (delegators) result.stakers = delegators.count;
 
     const prev = global.ASTStore.market();
-    if (prev) {
-      [
-        "change24h",
-        "dayHigh",
-        "dayLow",
-        "mainApr",
-        "mainApy",
-        "mainStakers",
-        "mainTvl",
-        "walletAleo",
-        "unstakingAleo",
-        "unstakeHeight",
-        "blockHeight",
-        "blockSeconds",
-        "unstakeEtaAt",
-        "stakers",
-        "tvl",
-        "apy"
-      ].forEach((key) => {
-        if (result[key] == null && prev[key] != null) result[key] = prev[key];
-      });
-      if (result.unstakingAleo > 0 && result.unstakeHeight && result.blockHeight) {
-        result.unstakeReady = result.blockHeight >= result.unstakeHeight;
-        if (!result.unstakeReady && result.blockSeconds > 0 && !result.unstakeEtaAt) {
-          const waitMs = (result.unstakeHeight - result.blockHeight) * result.blockSeconds * 1000;
-          result.unstakeEtaAt = new Date(Date.now() + waitMs).toISOString();
-        }
+    const carry = (keys) => keys.forEach((key) => {
+      if (result[key] == null && prev[key] != null) result[key] = prev[key];
+    });
+    if (prev) carry(["change24h", "dayHigh", "dayLow", "grossApr", "blockSeconds", "stakers", "tvl", "validators", "legacyRate"]);
+
+    if (hasWallet) {
+      const bonded = take(8, "Balance");
+      if (bonded) {
+        result.validator = bonded.validator;
+        if (autoFetch) result.bondedAleo = bonded.balance;
+      }
+      const liquid = take(9, "Wallet balance");
+      if (liquid) result.walletAleo = liquid.balance;
+      const unbonding = take(10, "Unbonding");
+      if (unbonding) {
+        result.unstakingAleo = unbonding.aleo;
+        result.unstakeHeight = unbonding.height;
+      }
+      const latest = take(11, "Block height");
+      if (latest) result.blockHeight = latest.height;
+      if (prev && prev.wallet === wallet) {
+        carry(["validator", "walletAleo", "unstakingAleo", "unstakeHeight", "blockHeight"]);
+        if (autoFetch) carry(["bondedAleo"]);
+      }
+      setUnstakeTiming(result);
+    }
+
+    result.apr = result.grossApr;
+    if (result.validator && result.validators && result.tvl > 0) {
+      const mine = result.validators.find((v) => v.address === result.validator) || null;
+      const bonded = tasks[8].status === "fulfilled" ? tasks[8].value : null;
+      const stake = bonded ? bonded.balance : result.bondedAleo != null ? result.bondedAleo : global.ASTStore.settings().stakedAleo;
+      const net = netApr(result.grossApr, mine, result.tvl, stake, wallet);
+      result.apr = net.apr;
+      result.stakeIssue = net.issue;
+      if (mine) {
+        result.commission = mine.commission;
+        result.validatorOpen = mine.open;
+        result.validatorStake = mine.stake;
       }
     }
+    result.apy = result.apr == null ? null : apyFromApr(result.apr);
 
     const staleBits = tasks.filter((t) => t.status === "fulfilled" && t.value && t.value.stale);
     result.offline = !navigator.onLine || (!result.price && staleBits.length > 0) || result.errors.length >= 4;
-    if (!result.price) {
-      const prev = global.ASTStore.market();
-      if (prev && prev.price) {
-        return { ...prev, offline: true, updatedAt: prev.updatedAt, errors: result.errors };
-      }
+    if (!result.price && prev && prev.price) {
+      return { ...prev, offline: true, updatedAt: prev.updatedAt, errors: result.errors };
     }
     return result;
   }
@@ -635,8 +749,8 @@
   global.ASTApi = {
     refreshMarket,
     priceHistory,
-    zkBalance,
-    poolHistory,
+    bondedState,
+    stakingHistory,
     dailyPrices,
     rangeMs,
     apyFromApr

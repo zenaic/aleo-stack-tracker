@@ -673,3 +673,8 @@ body.locked .nav { visibility: hidden; }
     transition: none !important;
   }
 }
+
+.validators { margin-top: 10px; }
+.validators summary { cursor: pointer; color: var(--accent-2); font-size: 0.9rem; padding: 6px 0; }
+.validators small { display: block; color: var(--muted); font-size: 0.75rem; }
+.validators .row.mine { color: var(--good); }

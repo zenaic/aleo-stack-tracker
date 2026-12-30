@@ -14,8 +14,57 @@
     return row && row.kind === "withdrawal";
   }
 
+  const MOVE_WINDOW_MS = 30 * 86400000;
+
+  // Chain rows saved before native staking came from ZKWorkPool.
+  function venueOf(row) {
+    if (!row) return "";
+    if (row.venue) return row.venue;
+    return row.tx || row.source === "chain" ? "zkwork" : "";
+  }
+
+  // ALEO withdrawn from ZKWorkPool and bonded natively soon after is a move, so its lots carry over.
+  function movedAmounts(deposits) {
+    const moved = {};
+    const open = [];
+    let hasLots = false;
+    sortedDeposits(deposits).forEach((row) => {
+      const at = new Date(row.at).getTime();
+      const venue = venueOf(row);
+      if (isWithdrawal(row)) {
+        if (venue === "zkwork" && hasLots) open.push({ id: row.id, at, left: num(row.aleo) });
+        return;
+      }
+      hasLots = true;
+      if (venue !== "native") return;
+      let need = num(row.aleo);
+      for (let i = open.length - 1; i >= 0 && need > 1e-9; i -= 1) {
+        const out = open[i];
+        if (out.left <= 1e-9 || at - out.at > MOVE_WINDOW_MS) continue;
+        const take = Math.min(out.left, need);
+        out.left -= take;
+        need -= take;
+        moved[out.id] = (moved[out.id] || 0) + take;
+        moved[row.id] = (moved[row.id] || 0) + take;
+      }
+    });
+    return moved;
+  }
+
+  function ledger(deposits) {
+    const moved = movedAmounts(deposits);
+    return sortedDeposits(deposits).map((row) => {
+      const out = moved[row.id] || 0;
+      if (!(out > 0)) return row;
+      const gross = num(row.aleo);
+      const net = gross - out;
+      if (net < 1e-6) return null;
+      return { ...row, aleo: net, usdCost: num(row.usdCost) * (net / gross), moved: out, venue: "net" };
+    }).filter(Boolean);
+  }
+
   function fifoBasis(deposits, currentAleo) {
-    const events = sortedDeposits(deposits);
+    const events = ledger(deposits);
     const lots = [];
     let deposited = 0;
     let depositedCost = 0;
@@ -88,7 +137,7 @@
   function fifoRealized(deposits, fallbackPrice) {
     const lots = [];
     const sales = [];
-    sortedDeposits(deposits).forEach((event) => {
+    ledger(deposits).forEach((event) => {
       if (isWithdrawal(event)) {
         let left = num(event.aleo);
         let cost = 0;
@@ -131,6 +180,19 @@
     };
   }
 
+  function shortAddress(address) {
+    const text = String(address || "");
+    return text.length > 16 ? text.slice(0, 9) + "…" + text.slice(-5) : text;
+  }
+
+  function stakeIssue(market) {
+    const issue = market && market.stakeIssue;
+    if (issue === "inactive") return "Your validator is not in the active committee, so this stake earns no rewards.";
+    if (issue === "oversized") return "Your validator holds more than 25% of all stake, so this stake earns no rewards.";
+    if (issue === "small") return "The bonded balance is under 10,000 ALEO, so it earns no rewards.";
+    return "";
+  }
+
   function dailyRewardAleo(stack, aprPct) {
     return Math.max(0, stack) * (Math.max(0, aprPct) / 100) / 365;
   }
@@ -149,7 +211,7 @@
   }
 
   function historicalPace(deposits, currentAleo, excludeOneTime) {
-    const list = sortedDeposits(deposits).filter((row) => !isWithdrawal(row));
+    const list = ledger(deposits).filter((row) => !isWithdrawal(row));
     if (!list.length) return { aleoPerDay: 0, days: 0 };
     const start = new Date(list[0].at);
     const days = Math.max(daysBetween(start, new Date()), 1);
@@ -193,7 +255,7 @@
   }
 
   function stackHistory(deposits, currentAleo, aprPct, fromMs, toMs) {
-    const list = sortedDeposits(deposits);
+    const list = ledger(deposits);
     const points = [];
     const start = fromMs;
     const end = toMs;
@@ -262,6 +324,11 @@
     fifoBasis,
     fifoRealized,
     isWithdrawal,
+    venueOf,
+    movedAmounts,
+    ledger,
+    shortAddress,
+    stakeIssue,
     dailyRewardAleo,
     dailyBuyAleo,
     projectedDaily,
